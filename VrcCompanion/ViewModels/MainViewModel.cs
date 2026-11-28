@@ -9521,22 +9521,32 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         var name = entry.EffectiveAvatarName;
         var picture = ResolveActivityAvatarImage(entry);
         var imageUrl = picture.Url;
+        // A row VRChat's log left with nothing to identify carries no lookup either, so the
+        // card says that instead of promising one.
+        var identifiable = !string.IsNullOrWhiteSpace(name) || entry.HasAvatar || entry.HasAvatarImage;
 
         return new Avatar
         {
             Id = entry.AvatarId,
-            Name = string.IsNullOrWhiteSpace(name)
-                ? "Private or unlisted avatar"
-                : name,
+            Name = !string.IsNullOrWhiteSpace(name)
+                ? name
+                : identifiable
+                    ? "Private or unlisted avatar"
+                    : "Avatar not named",
             ImageUrl = imageUrl,
             ThumbnailImageUrl = imageUrl,
-            PictureSource = string.IsNullOrWhiteSpace(imageUrl) ? "Looking it up…" : picture.Source,
+            PictureSource = !string.IsNullOrWhiteSpace(imageUrl)
+                ? picture.Source
+                : identifiable
+                    ? "Looking it up…"
+                    : "None - VRChat's log did not name this avatar" ,
             // This is a temporary object shown while the real record loads. Even
             // when the row has an id, that id has not been confirmed as private,
             // so never label a potentially public avatar as private.
             ReleaseStatus = "unavailable",
-            Description =
-                "VRChat has not confirmed this avatar's record yet. The app is checking the public indexes; reopen it if it does not resolve."
+            Description = identifiable
+                ? "VRChat has not confirmed this avatar's record yet. The app is checking the public indexes; reopen it if it does not resolve."
+                : "VRChat's log did not name this avatar, and the player's record gave no id for it, so there is nothing to look up. The picture is left out rather than filled with the avatar they wore before the switch."
         };
     }
 

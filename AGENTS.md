@@ -6,13 +6,13 @@ KawaiiVrc is a WPF app (`VrcCompanion/`, net8.0-windows10.0.19041.0) with its xu
     dotnet build VrcCompanion.Tests/VrcCompanion.Tests.csproj -c Release -v q --nologo
     dotnet test VrcCompanion.Tests/VrcCompanion.Tests.csproj -c Release --no-build --nologo
 
-A full run is 1155 tests and takes about 5 minutes. CI builds with SDK 8, while a
+A full run is 1157 tests and takes about 5 minutes. CI builds with SDK 8, while a
 newer SDK may be the local default: to check SDK 8 compatibility, write a `global.json` with
 `{"sdk":{"version":"8.0.427","rollForward":"latestPatch"}}`, build, then delete it.
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.171**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.172**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -128,6 +128,25 @@ file inline and never freed it.
 
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
+
+### What 1.0.172 changed
+
+- **Every visible Activity page resolves its own avatar rows.** Only the newest 24 rows were re-read on startup, so an
+  older switch row (page 5 of 282 in the report) kept its empty slot forever. `PublishPage` now calls
+  `QueueVisibleAvatarLookups`: a row with an id is read by that id, and a row with a picture but no id is resolved in
+  the public indexes by that picture, so View avatar has an id too. `_avatarRowLookups` remembers each row (per session,
+  cleared in `SetAccount`/`Reset`), because `ResolveLoggedAvatarAsync` removes its own id from `_loggedAvatarLookups` in
+  `finally` and a realtime event publishes the page often - without that set a refused record would be re-read forever.
+- **A row that VRChat's log did not name is no longer a dead button.** `ActivityEntry.CanOpenAvatar` is
+  `IsAvatarChange`, so every avatar row opens its card; `AvatarActionTooltip` still says when the log named nothing, and
+  `CreateActivityAvatarFallback` names such a card "Avatar not named" with the source "None - VRChat's log did not name
+  this avatar" and an explanation, instead of "Private or unlisted avatar / Looking it up…" for a row with nothing to
+  look up. `OldAvatarChangedActivityCannotOpenTheAvatarPopup` becomes `AnAvatarRowWithNothingToLookUpOpensACardThatSaysSo`.
+- **A nameless row with an id resolves.** `QueueLoggedAvatarLookup` used to refuse an empty name outright; it now accepts
+  one when the row has an id, so the record's own name and picture fill the row (`ResolveLoggedAvatarAsync` already let an
+  empty name pass `nameFits`).
+- **Tests: 1157.** `ActivityFeedSnapshotTests` adds `AnOlderPageResolvesItsRowsFromTheirOwnId` (page 2 of saved rows with
+  an id and no picture resolves after `NextPageCommand`) and `EveryAvatarRowOpensACardInsteadOfADeadButton`.
 
 ### What 1.0.171 changed
 

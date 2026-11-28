@@ -80,7 +80,7 @@ public class MainViewModelSectionTests
     }
 
     [Fact]
-    public void OldAvatarChangedActivityCannotOpenTheAvatarPopup()
+    public void AnAvatarRowWithNothingToLookUpOpensACardThatSaysSo()
     {
         RunOnSta(() =>
         {
@@ -98,10 +98,17 @@ public class MainViewModelSectionTests
                 Details = "changed avatar"
             };
 
-            Assert.False(shell.OpenActivityAvatarCommand.CanExecute(entry));
+            // A greyed action looked like a broken window, so the row opens its card and the
+            // card says there is nothing to look up rather than promising a lookup.
+            Assert.True(shell.OpenActivityAvatarCommand.CanExecute(entry));
             shell.OpenActivityAvatarCommand.Execute(entry);
 
-            Assert.Null(avatars.SelectedAvatar);
+            Settle.Until(() => avatars.SelectedAvatar is not null);
+            Assert.Equal("Avatar not named", avatars.SelectedAvatar!.Name);
+            Assert.Equal(
+                "None - VRChat's log did not name this avatar",
+                avatars.SelectedAvatar.PictureSource);
+            Assert.Equal(string.Empty, avatars.SelectedAvatar.ImageUrl);
             Assert.Null(shell.SelectedFriendDetail);
         });
     }

@@ -181,12 +181,12 @@ public sealed class ActivityEntry : INotifyPropertyChanged
     public bool HasAvatarName => IsAvatarChange && !string.IsNullOrWhiteSpace(EffectiveAvatarName);
 
     /// <summary>
-    /// VRChat often omits the avatar id but still provides the avatar picture,
-    /// and the local log often provides only the name. Any of the three lets the
-    /// popup open and resolve the public avatar record.
+    /// Every avatar-change row opens its card. The row may know the avatar's id, its picture
+    /// or its name; a row VRChat's log left without any of them still opens, and the card says
+    /// so instead of leaving a dead button - a greyed action looks like a broken window.
     /// </summary>
     [JsonIgnore]
-    public bool CanOpenAvatar => HasAvatar || HasAvatarImage || HasAvatarName;
+    public bool CanOpenAvatar => IsAvatarChange;
 
     [JsonIgnore]
     public bool IsAvatarChange => Type == ActivityType.AvatarChanged;
@@ -203,9 +203,9 @@ public sealed class ActivityEntry : INotifyPropertyChanged
         : "Open this person's VRChat profile";
 
     [JsonIgnore]
-    public string AvatarActionTooltip => CanOpenAvatar
+    public string AvatarActionTooltip => HasAvatar || HasAvatarImage || HasAvatarName
         ? "Open this avatar's details — wear it if it is public"
-        : "This activity entry has no avatar picture to open.";
+        : "VRChat's log did not name this avatar. Open the card to see what is known.";
 
     [JsonPropertyName("worldId")]
     public string WorldId { get; set; } = string.Empty;

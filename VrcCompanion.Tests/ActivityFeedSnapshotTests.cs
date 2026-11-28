@@ -762,6 +762,78 @@ public class ActivityFeedSnapshotTests
     }
 
     [Fact]
+    public async Task AnOlderPageResolvesItsRowsFromTheirOwnId()
+    {
+        var directory = Path.Combine(
+            Path.GetTempPath(),
+            "VrcCompanionTests",
+            Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var store = new ActivityStore(Path.Combine(directory, "activity.json"));
+            // More than one page of switch rows that kept an id but no picture or name, the
+            // shape a row saved by an older build has. The startup backfill only reaches the
+            // newest rows, so page 2 used to keep its empty slots for good.
+            var timestamp = DateTimeOffset.UtcNow;
+            store.Save(
+                "acct_pages",
+                Enumerable.Range(0, ActivityFeedViewModel.PageSize + 3)
+                    .Select(index => new ActivityEntry
+                    {
+                        Id = $"avatar-usr_pages-log-{index}",
+                        Type = ActivityType.AvatarChanged,
+                        UserId = "usr_pages",
+                        DisplayName = "Pages",
+                        AvatarId = "avtr_misu",
+                        Details = "changed avatar",
+                        Timestamp = timestamp.AddMinutes(-index),
+                        Location = "wrld_test:1"
+                    }));
+
+            TestHooks.UseCommunityHandler(new MisuRecordHandler());
+            using var api = new VrcApiClient(null, new MisuRecordHandler());
+            var feed = new ActivityFeedViewModel(api, store, new FriendAvatarStore(Path.Combine(directory, "avatars.json")));
+
+            feed.SetAccount("acct_pages");
+            Settle.Until(() => feed.Entries.Count > 0 &&
+                               feed.Entries.All(entry => entry.AvatarUrl.Length > 0));
+
+            feed.NextPageCommand.Execute(null);
+
+            var rest = feed.Entries.Where(entry => entry.AvatarUrl.Length == 0).ToList();
+            Settle.Until(() => rest.All(entry => entry.AvatarUrl.Length > 0));
+            Assert.All(rest, entry =>
+            {
+                Assert.Contains("file_misu_record", entry.AvatarUrl);
+                Assert.Equal("Misu", entry.EffectiveAvatarName);
+            });
+        }
+        finally
+        {
+            TestHooks.UseCommunityHandler(null);
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void EveryAvatarRowOpensACardInsteadOfADeadButton()
+    {
+        // VRChat's log sometimes names no avatar at all, and the friend record gave no id, so
+        // there is nothing to look up - but the row still opens its card and says so.
+        var entry = new ActivityEntry
+        {
+            Type = ActivityType.AvatarChanged,
+            Details = "changed avatar",
+            Timestamp = DateTimeOffset.UtcNow
+        };
+
+        Assert.True(entry.CanOpenAvatar);
+        Assert.False(entry.HasAvatarImage);
+        Assert.Contains("did not name", entry.AvatarActionTooltip);
+    }
+
+    [Fact]
     public void ASavedSwitchRowNeverBorrowsAnotherRowsPicture()
     {
         var directory = Path.Combine(

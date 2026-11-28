@@ -46,6 +46,9 @@ public sealed class ActivityFeedViewModel : ViewModelBase
     private int _checkedFriendCount;
     private readonly HashSet<string> _profileAvatarLookups = new(StringComparer.Ordinal);
     private readonly HashSet<string> _loggedAvatarLookups = new(StringComparer.Ordinal);
+    // One lookup per visible avatar row per session: a refused record must not be asked again
+    // on every page publish, and a realtime event publishes often.
+    private readonly HashSet<string> _avatarRowLookups = new(StringComparer.Ordinal);
     // Avatar ids whose name the API has already answered for this session, and
     // avatar images the community index already failed to match. Both stop a
     // long timeline from asking the same question on every refresh.
@@ -341,6 +344,7 @@ public sealed class ActivityFeedViewModel : ViewModelBase
         CheckedFriendCount = 0;
         _profileAvatarLookups.Clear();
         _loggedAvatarLookups.Clear();
+        _avatarRowLookups.Clear();
         _resolvedAvatarNames.Clear();
         _unresolvedAvatarImages.Clear();
         _previousFriends = null;
@@ -418,6 +422,7 @@ public sealed class ActivityFeedViewModel : ViewModelBase
         CheckedFriendCount = 0;
         _profileAvatarLookups.Clear();
         _loggedAvatarLookups.Clear();
+        _avatarRowLookups.Clear();
         _resolvedAvatarNames.Clear();
         _unresolvedAvatarImages.Clear();
         _bioBaselines = new Dictionary<string, BioBaseline>(StringComparer.Ordinal);
@@ -1096,7 +1101,7 @@ public sealed class ActivityFeedViewModel : ViewModelBase
         string? avatarAuthor)
     {
         if (_accountId is null ||
-            string.IsNullOrWhiteSpace(avatarName) ||
+            (string.IsNullOrWhiteSpace(avatarName) && !entry.HasAvatar) ||
             !_loggedAvatarLookups.Add(entry.Id))
         {
             return;
@@ -2644,6 +2649,55 @@ public sealed class ActivityFeedViewModel : ViewModelBase
         OnPropertyChanged(nameof(HasPages));
         PreviousPageCommand.RaiseCanExecuteChanged();
         NextPageCommand.RaiseCanExecuteChanged();
+        QueueVisibleAvatarLookups();
+    }
+
+    /// <summary>
+    /// Resolves the avatar rows the reader can actually see. The startup backfill only covers
+    /// the newest rows, so an older switch row on page 5 kept an empty slot for good. Each
+    /// visible page now asks for its own rows, once per id or picture per session.
+    /// </summary>
+    private void QueueVisibleAvatarLookups()
+    {
+        if (_accountId is null || _entries.Count == 0)
+        {
+            return;
+        }
+
+        List<ActivityEntry>? pictured = null;
+        foreach (var entry in _entries)
+        {
+            if (!entry.IsAvatarChange)
+            {
+                continue;
+            }
+
+            if (entry.HasAvatar)
+            {
+                if (!entry.HasAvatarImage && _avatarRowLookups.Add(entry.Id + "|id"))
+                {
+                    // Its own id is what confirms the picture, so a row without one is read even
+                    // when VRChat's log named no avatar: the record's name fills both in.
+                    QueueLoggedAvatarLookup(entry, entry.EffectiveAvatarName, entry.AvatarAuthor);
+                }
+
+                continue;
+            }
+
+            if (entry.HasAvatarImage && _avatarRowLookups.Add(entry.Id + "|picture"))
+            {
+                (pictured ??= new List<ActivityEntry>()).Add(entry);
+            }
+        }
+
+        if (pictured is not null)
+        {
+            // The picture's own file is what identifies the avatar in the public indexes, which
+            // is what gives View avatar an id to open.
+            _ = ResolveAvatarIdsFromImagesAsync(
+                pictured,
+                new Dictionary<string, string?>(StringComparer.Ordinal));
+        }
     }
 
     private bool IsSamePage(IReadOnlyList<ActivityEntry> page)
