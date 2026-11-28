@@ -185,6 +185,11 @@ public sealed class VrcApiClient : IDisposable
         {
             CurrentUser = result.User;
             SyncImageAuth();
+            // Every account read refreshes the data, so an avatar lookup does not ask again.
+            lock (_accountRefreshGate)
+            {
+                _accountRefreshedAt = DateTimeOffset.UtcNow;
+            }
         }
         return result;
     }
@@ -3398,40 +3403,82 @@ public sealed class VrcApiClient : IDisposable
     }
 
     /// <summary>
-    /// The account's own record for an avatar the log named, in the order that can actually
-    /// answer: the loaded account record, then a fresh /auth/user read (the record is the
-    /// authority on what this account wears, and VRChat's log never gives the id), then the
-    /// account's own avatar library for an older switch.
+    /// A successful /auth/user read is reused for this long. A request per avatar row competes
+    /// with the roster polls, and VRChat rotates the auth cookie, so a burst of reads can leave
+    /// the session answering 401 until the app restarts.
+    /// </summary>
+    private static readonly TimeSpan AccountRefreshInterval = TimeSpan.FromSeconds(60);
+
+    private readonly object _accountRefreshGate = new();
+    private Task<VrcUser?>? _accountRefresh;
+    private DateTimeOffset _accountRefreshedAt = DateTimeOffset.MinValue;
+
+    /// <summary>
+    /// Reads /auth/user at most once per <see cref="AccountRefreshInterval"/>, and shares the
+    /// read already in flight. Callers that only need a fresher avatar use this instead of
+    /// <see cref="GetCurrentUserAsync"/>: it never opens a second concurrent session read.
+    /// </summary>
+    public async Task<VrcUser?> RefreshCurrentUserAsync(
+        CancellationToken cancellationToken = default)
+    {
+        Task<VrcUser?> read;
+        lock (_accountRefreshGate)
+        {
+            if (_accountRefresh is { IsCompleted: false } running)
+            {
+                read = running;
+            }
+            else if (CurrentUser is not null &&
+                     DateTimeOffset.UtcNow - _accountRefreshedAt < AccountRefreshInterval)
+            {
+                return CurrentUser;
+            }
+            else
+            {
+                read = ReadCurrentUserForAvatarAsync(cancellationToken);
+                _accountRefresh = read;
+            }
+        }
+
+        return await read;
+    }
+
+    private async Task<VrcUser?> ReadCurrentUserForAvatarAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            var result = await GetCurrentUserAsync(cancellationToken);
+            if (result.User is not null)
+            {
+                lock (_accountRefreshGate)
+                {
+                    _accountRefreshedAt = DateTimeOffset.UtcNow;
+                }
+
+                return result.User;
+            }
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"account avatar refresh: {ex.Message}");
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// The account's own record for an avatar the log named, from what is already loaded: the
+    /// account record, then the own avatar library (cached after its first read). This is the
+    /// per-row path, so it never asks VRChat - paging Activity must not cost a request a row.
+    /// A caller that can afford one throttled read uses <see cref="RefreshCurrentUserAsync"/>.
     /// </summary>
     public async Task<Avatar?> ResolveAccountAvatarAsync(
         string? name,
         string? author,
         CancellationToken cancellationToken = default)
     {
-        var known = KnownCurrentAvatarFor(name, author);
-        if (known is not null)
-        {
-            return known;
-        }
-
-        try
-        {
-            var result = await GetCurrentUserAsync(cancellationToken);
-            if (result.User is not null)
-            {
-                known = KnownCurrentAvatarFor(name, author);
-                if (known is not null)
-                {
-                    return known;
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            Debug.WriteLine($"own current avatar {name}: {ex.Message}");
-        }
-
-        return await FindOwnAvatarAsync(name, author, cancellationToken);
+        return KnownCurrentAvatarFor(name, author) ??
+               await FindOwnAvatarAsync(name, author, cancellationToken);
     }
 
     public async Task<Avatar?> GetAvatarAsync(string avatarId, CancellationToken cancellationToken = default)

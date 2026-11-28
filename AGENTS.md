@@ -12,7 +12,7 @@ newer SDK may be the local default: to check SDK 8 compatibility, write a `globa
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.175**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.176**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -129,14 +129,30 @@ file inline and never freed it.
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
 
+### What 1.0.176 changed
+
+- **1.0.175 asked `/auth/user` once per row and once per switch, and that stalled everything else.** `ApplySelfLoggedAvatar`
+  fired a fresh account read on every unresolved switch, and `ActivityFeedViewModel.ResolveLoggedAvatarAsync` (which runs
+  for every visible Activity row and again on every page publish) could read it too. Each read competes with the roster
+  polls, and VRChat rotates the auth cookie, so worlds, players and the instance stalled and the session could answer 401
+  until a restart. Removed: the switch-read entirely, and the feed path is local-only again.
+- **One account read, shared and throttled.** `VrcApiClient.RefreshCurrentUserAsync` is single-flight and reuses a read
+  for 60 s; `GetCurrentUserAsync` records its own success so any account poll counts. Only the avatar popup asks (once per
+  click at most), and it is now the *second* step: stored own-row evidence, then the shared read, then the own library.
+  `ResolveAccountAvatarAsync` is the per-row helper and never uses the network (`KnownCurrentAvatarFor` → own library).
+- **A self switch is stamped by the ordinary account poll.** `StampSelfSwitchAvatar` now matches the log's spelling against
+  the record's with `ImageUrlHelper.AvatarNamesLikelyMatch`, so `pixal-ft_uwu`/`pixel-ft_uwu` still gets its id and picture
+  from `ApplyCurrentUser` at the next poll without an extra request.
+- **Tests: 1163.** `ASelfSwitchReReadsTheAccountRecordWhenTheLoadedCopyHasNoAvatar` still pins the popup refresh; the rest of
+  the own-avatar suite is unchanged and green.
+
 ### What 1.0.175 changed
 
 - **The account record is re-read, not assumed.** `MainViewModel.ApplySelfLoggedAvatar` used to write `CurrentUser.CurrentAvatar`
   from `AvatarLookupCache` alone; when the name cache missed (VRChat spells the log's own upload `pixal-ft_uwu` for a record
-  called `pixel-ft_uwu`), it blanked the id, and every later own row - and its card - had nothing to resolve from. It now
-  keeps the log's name on the account and starts `RefreshSelfAvatarFromAccountAsync`, which re-reads `/auth/user` and takes
-  that record's id and picture. `VrcApiClient.ResolveAccountAvatarAsync` is the popup/feed order: loaded account record →
-  fresh `/auth/user` → the account's own avatar library.
+  called   `pixel-ft_uwu`), it blanked the id, and every later own row - and its card - had nothing to resolve from. It now
+  keeps the log's name on the account (1.0.176 removed the per-switch account read it first added there; the ordinary
+  account poll stamps the row).
 - **A record with no avatar name no longer contradicts the log.** `KnownCurrentAvatarFor` accepts a record whose
   `currentAvatarName` is empty (there is nothing to disagree with), and still refuses one that names a different avatar.
 - **A self row carries the id its caller already knows.** `ActivityFeedViewModel.ApplyLoggedAvatarChange` takes optional

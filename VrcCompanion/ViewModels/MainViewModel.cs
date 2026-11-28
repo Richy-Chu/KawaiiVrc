@@ -6835,13 +6835,9 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         CurrentUser.CurrentAvatarName = logged.Name;
         CurrentUser.CurrentAvatarThumbnailImageUrl = image;
         CurrentUser.CurrentAvatarImageUrl = image;
-        if (string.IsNullOrWhiteSpace(avatarId))
-        {
-            // The name cache found nothing (VRChat's log and the record spell an own upload
-            // differently). The record is the authority on the id and picture, so read it;
-            // every later row and its card resolves from that instead of staying blank.
-            _ = RefreshSelfAvatarFromAccountAsync();
-        }
+        // No request here: a switch line can arrive several times a minute, and each /auth/user
+        // read competes with the periodic refresh (VRChat rotates the auth cookie). The blank id
+        // is what lets the next account poll stamp this row through ApplyCurrentUser.
 
         ActivityFeedViewModel?.ApplySelfLoggedAvatarChange(
             CurrentUser,
@@ -6850,37 +6846,6 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             image,
             logged.AuthorName);
         OnAllPropertiesChanged();
-    }
-
-    /// <summary>
-    /// Re-reads /auth/user so the account's own current avatar (id and picture) is known even
-    /// when a name lookup could not resolve the switch. The record is the authority, and every
-    /// later own row resolves from it.
-    /// </summary>
-    private async Task RefreshSelfAvatarFromAccountAsync()
-    {
-        try
-        {
-            var result = await _api.GetCurrentUserAsync();
-            var user = result.User;
-            if (user is null ||
-                CurrentUser is null ||
-                !string.Equals(CurrentUser.Id, user.Id, StringComparison.Ordinal) ||
-                string.IsNullOrWhiteSpace(user.CurrentAvatar))
-            {
-                return;
-            }
-
-            CurrentUser.CurrentAvatar = user.CurrentAvatar;
-            CurrentUser.CurrentAvatarName = user.CurrentAvatarName;
-            CurrentUser.CurrentAvatarThumbnailImageUrl = user.CurrentAvatarThumbnailImageUrl;
-            CurrentUser.CurrentAvatarImageUrl = user.CurrentAvatarImageUrl;
-            OnAllPropertiesChanged();
-        }
-        catch (Exception ex)
-        {
-            Debug.WriteLine($"refresh self avatar: {ex.Message}");
-        }
     }
 
     private void PollInstanceHistory()
@@ -9121,19 +9086,37 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         // has no answer.
         if (!string.IsNullOrWhiteSpace(name) && IsOwnActivityRow(entry))
         {
-            Avatar? known = null;
-            try
+            // Cheapest answer first, and nothing here runs once per row: a stored switch by
+            // this account that already carries the avatar's id and picture, then one shared
+            // /auth/user read (throttled in VrcApiClient), then the own avatar library, which
+            // is a whole download and is only for an older switch the record no longer names.
+            Avatar? known = OwnAvatarEvidence(name);
+            if (known is null)
             {
-                known = await _api.ResolveAccountAvatarAsync(name, entry.AvatarAuthor);
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"activity own avatar {name}: {ex.Message}");
+                try
+                {
+                    await _api.RefreshCurrentUserAsync();
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"activity own avatar refresh {name}: {ex.Message}");
+                }
+
+                known = _api.KnownCurrentAvatarFor(name, entry.AvatarAuthor);
             }
 
-            // Last resort: an earlier switch by this account that already carries the avatar's
-            // id and picture, recorded when the account record named it.
-            known ??= OwnAvatarEvidence(name);
+            if (known is null)
+            {
+                try
+                {
+                    known = await _api.FindOwnAvatarAsync(name, entry.AvatarAuthor);
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"activity own avatar {name}: {ex.Message}");
+                }
+            }
+
             if (known is not null)
             {
                 return await CompleteOwnAvatarAsync(entry, known, name);

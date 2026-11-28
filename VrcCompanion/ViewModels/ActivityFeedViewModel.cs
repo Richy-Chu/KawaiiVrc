@@ -892,15 +892,22 @@ public sealed class ActivityFeedViewModel : ViewModelBase
         }
 
         var since = DateTimeOffset.UtcNow - TimeSpan.FromMinutes(2);
+        // VRChat's log and the account record can spell the same own upload differently
+        // ("pixal-ft_uwu" / "pixel-ft_uwu"), so an exact comparison would leave the log row
+        // without the id the record just supplied. This is the account's own row, so a near
+        // name is the same switch.
         var row = _allEntries
             .Where(entry => entry.Type == ActivityType.AvatarChanged &&
                             !entry.AvatarIdIsAuthoritative &&
                             entry.Timestamp >= since &&
                             string.Equals(entry.UserId, self.Id, StringComparison.Ordinal) &&
-                            string.Equals(
-                                entry.EffectiveAvatarName,
-                                avatarName,
-                                StringComparison.OrdinalIgnoreCase))
+                            (string.Equals(
+                                 entry.EffectiveAvatarName,
+                                 avatarName,
+                                 StringComparison.OrdinalIgnoreCase) ||
+                             ImageUrlHelper.AvatarNamesLikelyMatch(
+                                 entry.EffectiveAvatarName,
+                                 avatarName)))
             .OrderByDescending(entry => entry.Timestamp)
             .FirstOrDefault();
         if (row is null)
@@ -1300,8 +1307,9 @@ public sealed class ActivityFeedViewModel : ViewModelBase
             if (_accountId is not null &&
                 string.Equals(entry.UserId, _accountId, StringComparison.Ordinal))
             {
-                // The account record names the avatar this account wears, and when the loaded
-                // copy has no answer it is re-read before the own library is searched.
+                // The account record names the avatar this account wears, and the own library
+                // holds an older switch. Neither asks VRChat here: this runs for every visible
+                // row, and a request per row competes with the roster polls.
                 var own = await _api.ResolveAccountAvatarAsync(avatarName, avatarAuthor);
                 if (own is not null)
                 {
