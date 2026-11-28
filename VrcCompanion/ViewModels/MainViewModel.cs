@@ -9026,6 +9026,9 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             var avatar = await ResolveActivityAvatarAsync(entry);
             if (avatar is null)
             {
+                // The lookup finished without an answer. The card was promising one, so it
+                // has to stop saying "Looking it up…" and say what is actually known.
+                placeholder.SettleRecord();
                 return;
             }
 
@@ -9222,6 +9225,52 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             catch (Exception ex)
             {
                 Debug.WriteLine($"activity avatar public id: {ex.Message}");
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(name) && IsOwnActivityRow(entry))
+        {
+            // VRChat's log names the avatar but never its id, and this account's private
+            // uploads are exactly the records no public index can return. The account's own
+            // library carries the picture, creator, platforms, dates and release status, so
+            // it answers for a row about this account before any index can offer a namesake.
+            Avatar? own = null;
+            try
+            {
+                own = await _api.FindOwnAvatarAsync(name, entry.AvatarAuthor);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"activity own avatar {name}: {ex.Message}");
+            }
+
+            if (own is not null)
+            {
+                entry.AvatarId = own.Id;
+                entry.AvatarIdIsAuthoritative = true;
+                if (!entry.HasAvatarImage)
+                {
+                    var ownImage = !string.IsNullOrWhiteSpace(own.ThumbnailImageUrl)
+                        ? own.ThumbnailImageUrl
+                        : own.ImageUrl;
+                    if (!string.IsNullOrWhiteSpace(ownImage))
+                    {
+                        entry.AvatarUrl = ImageUrlHelper.ToThumbnailUrl(ownImage, 256) ?? ownImage;
+                        entry.AvatarPictureSource = "Your own VRChat avatar library";
+                    }
+                }
+
+                entry.SetAvatarName(string.IsNullOrWhiteSpace(own.Name) ? name : own.Name);
+                AvatarLookupCache.Remember(own);
+                own.PictureSource = "Your own VRChat avatar library";
+                AvatarPictureDiagnostics.Record(
+                    "popup-own-library",
+                    entry.UserId,
+                    name,
+                    entry.AvatarAuthor,
+                    entry.AvatarUrl,
+                    "the signed-in account's own avatar record");
+                return own;
             }
         }
 
@@ -9516,6 +9565,12 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                     StringComparison.Ordinal));
     }
 
+    /// <summary>True when this activity row is about the signed-in account.</summary>
+    private bool IsOwnActivityRow(ActivityEntry entry)
+        => entry.IsSelf ||
+           (!string.IsNullOrWhiteSpace(entry.UserId) &&
+            string.Equals(entry.UserId, _api.CurrentUser?.Id, StringComparison.Ordinal));
+
     private Avatar CreateActivityAvatarFallback(ActivityEntry entry)
     {
         var name = entry.EffectiveAvatarName;
@@ -9533,6 +9588,8 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 : identifiable
                     ? "Private or unlisted avatar"
                     : "Avatar not named",
+            // The log may have named the creator even when it did not name an id.
+            AuthorName = entry.AvatarAuthor?.Trim() ?? string.Empty,
             ImageUrl = imageUrl,
             ThumbnailImageUrl = imageUrl,
             PictureSource = !string.IsNullOrWhiteSpace(imageUrl)
@@ -9540,12 +9597,13 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 : identifiable
                     ? "Looking it up…"
                     : "None - VRChat's log did not name this avatar" ,
-            // This is a temporary object shown while the real record loads. Even
-            // when the row has an id, that id has not been confirmed as private,
-            // so never label a potentially public avatar as private.
-            ReleaseStatus = "unavailable",
+            // This is a temporary object shown while the real record loads. It has no known
+            // release status yet, so it must not claim to be unavailable or private; the
+            // card says it is checking instead.
+            ReleaseStatus = string.Empty,
+            IsRecordPending = identifiable,
             Description = identifiable
-                ? "VRChat has not confirmed this avatar's record yet. The app is checking the public indexes; reopen it if it does not resolve."
+                ? "VRChat has not confirmed this avatar's record yet. The app is checking the account's own library and the public indexes; reopen it if it does not resolve."
                 : "VRChat's log did not name this avatar, and the player's record gave no id for it, so there is nothing to look up. The picture is left out rather than filled with the avatar they wore before the switch."
         };
     }
@@ -9634,6 +9692,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         {
             Id = entry.AvatarId,
             Name = string.IsNullOrWhiteSpace(name) ? "Private avatar" : name,
+            AuthorName = entry.AvatarAuthor?.Trim() ?? string.Empty,
             ImageUrl = imageUrl,
             ThumbnailImageUrl = imageUrl,
             PictureSource = string.Equals(picture.Source, CardPicture.OwnRowSource, StringComparison.Ordinal)
@@ -9659,6 +9718,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         {
             Id = entry.AvatarId,
             Name = string.IsNullOrWhiteSpace(name) ? "Avatar unavailable" : name,
+            AuthorName = entry.AvatarAuthor?.Trim() ?? string.Empty,
             ImageUrl = imageUrl,
             ThumbnailImageUrl = imageUrl,
             PictureSource = string.Equals(picture.Source, CardPicture.OwnRowSource, StringComparison.Ordinal)
@@ -9687,6 +9747,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             // from a record this row cannot identify.
             Id = string.Empty,
             Name = string.IsNullOrWhiteSpace(name) ? "Private or unlisted avatar" : name,
+            AuthorName = entry.AvatarAuthor?.Trim() ?? string.Empty,
             ImageUrl = imageUrl,
             ThumbnailImageUrl = imageUrl,
             PictureSource = picture.Source,

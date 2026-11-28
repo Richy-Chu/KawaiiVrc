@@ -6,13 +6,13 @@ KawaiiVrc is a WPF app (`VrcCompanion/`, net8.0-windows10.0.19041.0) with its xu
     dotnet build VrcCompanion.Tests/VrcCompanion.Tests.csproj -c Release -v q --nologo
     dotnet test VrcCompanion.Tests/VrcCompanion.Tests.csproj -c Release --no-build --nologo
 
-A full run is 1157 tests and takes about 5 minutes. CI builds with SDK 8, while a
+A full run is 1160 tests and takes about 5 minutes. CI builds with SDK 8, while a
 newer SDK may be the local default: to check SDK 8 compatibility, write a `global.json` with
 `{"sdk":{"version":"8.0.427","rollForward":"latestPatch"}}`, build, then delete it.
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.172**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.173**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -128,6 +128,36 @@ file inline and never freed it.
 
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
+
+### What 1.0.173 changed
+
+- **A switch this account made resolves from the account's own avatar library.** VRChat's log names the avatar but never
+  its id, and no public index carries a private upload, so `pixel-ft_uwu` opened "Unavailable" with no creator,
+  platforms, dates or picture. New `VrcApiClient.GetOwnAvatarsAsync`/`FindOwnAvatarAsync` cache the `avatars?user=me`
+  library (also seeded by `GetAllAvatarsAsync`, cleared in `ClearCaches`) and match the logged name — and the logged
+  creator when there is one, never a same-named upload by somebody else. `MainViewModel.ResolveActivityAvatarAsync` and
+  `ActivityFeedViewModel.ResolveLoggedAvatarAsync` ask it only for a row whose `UserId` is the signed-in account (or
+  `IsSelf`), so no other player's row can borrow this account's avatar. The resolved id/picture are stored on the row and
+  the record is what the popup opens.
+- **The placeholder card stopped claiming "Unavailable" before VRChat answered.** `Avatar.IsRecordPending` makes the card
+  say `Checking VRChat…` (`ReleaseStatusBadge` = CHECKING), hides `ShowViewOnly` and disables `CanUse`; a checking panel
+  covers the picture instead of the lock. `CreateActivityAvatarFallback` no longer sets `ReleaseStatus = "unavailable"`,
+  and when the lookup returns nothing `Avatar.SettleRecord()` ends the pending state, sets `unavailable`, and replaces the
+  endless "Looking it up…" (see `MainViewModel.ResolveActivityAvatarInBackgroundAsync`). Do not remove `SettleRecord`: the
+  old code left an unresolved card promising a lookup forever.
+- **Labels name the visibility, creator and platforms.** `ReleaseStatusLabel` maps `public`/`private`/`hidden` to
+  Public/Private/Unlisted; `VisibilityText` explains who may wear it; `AuthorText` says "Creator not reported" instead of a
+  bare `by`; `PerformanceText` reads VRChat's own per-platform rating (`UnityPackages`, impostors excluded); `Monogram`
+  stands in for a missing picture. The detail XAML binds these, and the no-picture box draws the initial.
+- **A readable private record keeps its picture in the instance box.** `ActivityFeedViewModel.ResolveAvatarPictureByIdAsync`
+  no longer refuses a record because it is private; only an unavailable record is refused. VRChat answering the record is
+  what makes its picture the row's picture, and another account's private avatar still cannot be fetched at all.
+- **The private/unavailable/locked cards keep the creator the log named** (`AuthorName = entry.AvatarAuthor`), so they are
+  labelled instead of blank.
+- **Tests: 1160.** `ASelfSwitchOpensTheAccountsOwnPrivateAvatarWithItsDetails` and
+  `AnotherPlayersSwitchNeverOpensTheAccountsOwnAvatar` pin the own-library rule, `ACheckingCardNeverClaimsToBeUnavailable`
+  pins the pending/settled labels, and `AvatarChangedPictureWithoutAnIdOpensAViewOnlyPopup` becomes
+  `AvatarChangedPictureWithoutAnIdOpensACheckingPopup`.
 
 ### What 1.0.172 changed
 

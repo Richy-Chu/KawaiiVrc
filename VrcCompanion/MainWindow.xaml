@@ -11797,6 +11797,14 @@
                                     Background="{StaticResource InputBrush}"
                                     Margin="0,0,24,0">
                                 <Grid>
+                                    <!-- No picture reported: a large initial keeps the card from looking like an empty box. -->
+                                    <TextBlock Text="{Binding AvatarViewModel.SelectedAvatar.Monogram}"
+                                               FontSize="92"
+                                               FontWeight="SemiBold"
+                                               Foreground="#2EFFFFFF"
+                                               HorizontalAlignment="Center"
+                                               VerticalAlignment="Center"
+                                               Visibility="{Binding AvatarViewModel.SelectedAvatar.HasPicture, Converter={StaticResource InverseBoolToVis}}" />
                                     <controls:AsyncImage SourceUrl="{Binding AvatarViewModel.SelectedAvatar.DisplayImageUrl}"
                                                          DecodeWidth="512">
                                         <controls:AsyncImage.Style>
@@ -11810,9 +11818,43 @@
                                             </Style>
                                         </controls:AsyncImage.Style>
                                     </controls:AsyncImage>
+                                    <!-- While the lookup is running the card says so; calling it unavailable before
+                                         VRChat answers was wrong for public and private avatars alike. -->
                                     <Border Background="#660B0714"
                                             CornerRadius="16"
-                                            Visibility="{Binding AvatarViewModel.SelectedAvatar.CanUse, Converter={StaticResource InverseBoolToVis}}">
+                                            Visibility="{Binding AvatarViewModel.SelectedAvatar.IsRecordPending, Converter={StaticResource BoolToVis}}">
+                                        <StackPanel HorizontalAlignment="Center"
+                                                    VerticalAlignment="Center"
+                                                    Margin="24">
+                                            <Border Width="54" Height="54"
+                                                    CornerRadius="27"
+                                                    Background="#38F472B6"
+                                                    HorizontalAlignment="Center">
+                                                <TextBlock Text="&#xE721;"
+                                                           FontFamily="Segoe MDL2 Assets"
+                                                           FontSize="21"
+                                                           Foreground="#FFD8EA"
+                                                           HorizontalAlignment="Center"
+                                                           VerticalAlignment="Center" />
+                                            </Border>
+                                            <TextBlock Text="CHECKING VRChat"
+                                                       FontSize="11"
+                                                       FontWeight="Bold"
+                                                       Foreground="#FFD8EA"
+                                                       HorizontalAlignment="Center"
+                                                       Margin="0,9,0,0" />
+                                            <TextBlock Text="Looking up this avatar's record…"
+                                                       FontSize="10"
+                                                       Foreground="#D8C8F2"
+                                                       TextAlignment="Center"
+                                                       TextWrapping="Wrap"
+                                                       MaxWidth="220"
+                                                       Margin="0,4,0,0" />
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Background="#660B0714"
+                                            CornerRadius="16"
+                                            Visibility="{Binding AvatarViewModel.SelectedAvatar.ShowViewOnly, Converter={StaticResource BoolToVis}}">
                                         <StackPanel HorizontalAlignment="Center"
                                                     VerticalAlignment="Center"
                                                     Margin="24">
@@ -11864,7 +11906,7 @@
                                     </Border>
                                 </StackPanel>
 
-                                <TextBlock Text="{Binding AvatarViewModel.SelectedAvatar.AuthorName, StringFormat='by {0}'}"
+                                <TextBlock Text="{Binding AvatarViewModel.SelectedAvatar.AuthorText}"
                                            Style="{StaticResource MutedText}"
                                            Margin="0,4,0,0" />
 
@@ -11898,14 +11940,28 @@
                                                    FontWeight="SemiBold"
                                                    Foreground="{StaticResource MutedBrush}" />
                                     </Border>
+                                    <Border Background="{StaticResource InputBrush}"
+                                            BorderBrush="{StaticResource BorderBrush}"
+                                            BorderThickness="1"
+                                            CornerRadius="7"
+                                            Padding="9,4"
+                                            Margin="0,0,6,6"
+                                            ToolTip="{Binding AvatarViewModel.SelectedAvatar.PerformanceText}"
+                                            Visibility="{Binding AvatarViewModel.SelectedAvatar.HasPerformance, Converter={StaticResource BoolToVis}}">
+                                        <TextBlock Text="{Binding AvatarViewModel.SelectedAvatar.PerformanceText}"
+                                                   FontSize="10"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="{StaticResource MutedBrush}"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   MaxWidth="330" />
+                                    </Border>
                                 </WrapPanel>
 
-                                <TextBlock Text="{Binding AvatarViewModel.SelectedAvatar.PrivacyHint}"
+                                <TextBlock Text="{Binding AvatarViewModel.SelectedAvatar.VisibilityText}"
                                            FontSize="10.5"
-                                           Foreground="{StaticResource AccentHoverBrush}"
+                                           Foreground="{StaticResource MutedBrush}"
                                            TextWrapping="Wrap"
-                                           Margin="0,7,0,0"
-                                           Visibility="{Binding AvatarViewModel.SelectedAvatar.ShowPrivacyHint, Converter={StaticResource BoolToVis}}" />
+                                           Margin="0,2,0,0" />
 
                                 <Border Background="#D9080C10"
                                         BorderBrush="#2E6E55"

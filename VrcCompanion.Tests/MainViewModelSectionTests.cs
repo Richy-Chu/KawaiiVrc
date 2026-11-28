@@ -878,7 +878,7 @@ public class MainViewModelSectionTests
     }
 
     [Fact]
-    public void AvatarChangedPictureWithoutAnIdOpensAViewOnlyPopup()
+    public void AvatarChangedPictureWithoutAnIdOpensACheckingPopup()
     {
         RunOnSta(() =>
         {
@@ -898,12 +898,14 @@ public class MainViewModelSectionTests
 
             shell.OpenActivityAvatarCommand.Execute(entry);
 
-            // The picture-only popup opens synchronously, before any lookup.
+            // The picture-only popup opens synchronously, before any lookup. It must not
+            // call the avatar unavailable while VRChat has not answered for it.
             Assert.NotNull(avatars.SelectedAvatar);
             Assert.Equal(entry.AvatarUrl, avatars.SelectedAvatar!.ImageUrl);
-            Assert.True(avatars.SelectedAvatar.IsUnavailable);
+            Assert.True(avatars.SelectedAvatar.IsRecordPending);
+            Assert.Equal("Checking VRChat…", avatars.SelectedAvatar.ReleaseStatusLabel);
+            Assert.False(avatars.SelectedAvatar.ShowViewOnly);
             Assert.False(avatars.SelectedAvatar.CanUse);
-            Assert.Contains("unavailable", avatars.SelectedAvatar.UseHint);
             Assert.Equal("Private or unlisted avatar", avatars.SelectedAvatar.Name);
         });
     }
@@ -1214,6 +1216,109 @@ public class MainViewModelSectionTests
         });
     }
 
+    [Fact]
+    public void ASelfSwitchOpensTheAccountsOwnPrivateAvatarWithItsDetails()
+    {
+        RunOnSta(() =>
+        {
+            var handler = new OwnAvatarLibraryHandler();
+            TestHooks.UseCommunityHandler(handler);
+            try
+            {
+                using var api = new VrcApiClient(null, handler);
+                var me = new VrcUser { Id = "usr_me", DisplayName = "RichuTru", Username = "richu" };
+                TestHooks.SetCurrentUser(api, me);
+                var shell = new MainViewModel(api);
+                TestHooks.SetLoggedIn(shell);
+                TestHooks.SetCurrentUser(shell, me);
+                var avatars = new AvatarViewModel(api);
+                TestHooks.AttachAvatarViewModel(shell, avatars);
+
+                // VRChat's log names the avatar but gives no id and no author, and a private
+                // upload is invisible to every public index. The account's own library is the
+                // only record that can answer for its own switch.
+                var entry = new ActivityEntry
+                {
+                    Type = ActivityType.AvatarChanged,
+                    UserId = "usr_me",
+                    DisplayName = "RichuTru",
+                    IsSelf = true,
+                    AvatarName = "pixel-ft_uwu",
+                    Details = "changed avatar · pixel-ft_uwu"
+                };
+
+                shell.OpenActivityAvatarCommand.Execute(entry);
+                Settle.Until(() => avatars.SelectedAvatar?.Id == "avtr_own_pixel");
+
+                var avatar = avatars.SelectedAvatar!;
+                Assert.Equal("pixel-ft_uwu", avatar.Name);
+                Assert.True(avatar.IsPrivate);
+                Assert.Equal("Private", avatar.ReleaseStatusLabel);
+                Assert.Equal("RichuTru", avatar.AuthorName);
+                Assert.Equal("by RichuTru", avatar.AuthorText);
+                Assert.Contains("file_pixel", avatar.DisplayImageUrl);
+                Assert.True(avatar.HasPicture);
+                Assert.Equal("PC", avatar.PlatformsText);
+                Assert.Contains("PC: Very Poor", avatar.PerformanceText);
+                Assert.NotEqual("Unknown", avatar.CreatedText);
+                Assert.False(avatar.IsRecordPending);
+                Assert.True(avatar.CanUse);
+                Assert.False(avatar.ShowViewOnly);
+                Assert.Equal("Your own VRChat avatar library", avatar.PictureSource);
+                Assert.Equal("avtr_own_pixel", entry.AvatarId);
+                Assert.Contains("file_pixel", entry.AvatarUrl);
+                Assert.True(handler.LibraryRequests >= 1);
+            }
+            finally
+            {
+                TestHooks.UseCommunityHandler(null);
+            }
+        });
+    }
+
+    [Fact]
+    public void AnotherPlayersSwitchNeverOpensTheAccountsOwnAvatar()
+    {
+        RunOnSta(() =>
+        {
+            var handler = new OwnAvatarLibraryHandler();
+            TestHooks.UseCommunityHandler(handler);
+            try
+            {
+                using var api = new VrcApiClient(null, handler);
+                var me = new VrcUser { Id = "usr_me", DisplayName = "RichuTru", Username = "richu" };
+                TestHooks.SetCurrentUser(api, me);
+                var shell = new MainViewModel(api);
+                TestHooks.SetLoggedIn(shell);
+                TestHooks.SetCurrentUser(shell, me);
+                var avatars = new AvatarViewModel(api);
+                TestHooks.AttachAvatarViewModel(shell, avatars);
+
+                // Same name, but this row is about somebody else. The account's own private
+                // upload must not stand in for their avatar.
+                var entry = new ActivityEntry
+                {
+                    Type = ActivityType.AvatarChanged,
+                    UserId = "usr_other",
+                    DisplayName = "Someone Else",
+                    AvatarName = "pixel-ft_uwu",
+                    Details = "changed avatar · pixel-ft_uwu"
+                };
+
+                shell.OpenActivityAvatarCommand.Execute(entry);
+                Settle.Until(() => avatars.SelectedAvatar is { } card &&
+                                    card.PictureSource != "Looking it up…");
+
+                Assert.NotEqual("avtr_own_pixel", avatars.SelectedAvatar!.Id);
+                Assert.DoesNotContain("file_pixel", avatars.SelectedAvatar.ImageUrl);
+            }
+            finally
+            {
+                TestHooks.UseCommunityHandler(null);
+            }
+        });
+    }
+
     private static NavItem Section(MainViewModel shell, string key)
         => shell.Sections.Single(section => section.Key == key);
 
@@ -1241,6 +1346,61 @@ public class MainViewModelSectionTests
         }
 
         failure?.Throw();
+    }
+
+    /// <summary>
+    /// The signed-in account's own library: one private upload with the details only its
+    /// owner's record carries.
+    /// </summary>
+    private sealed class OwnAvatarLibraryHandler : HttpMessageHandler
+    {
+        private int _libraryRequests;
+
+        public int LibraryRequests => Volatile.Read(ref _libraryRequests);
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            var uri = request.RequestUri;
+            var path = uri?.AbsolutePath ?? string.Empty;
+            if (path.Contains("/avatars/avtr_own_pixel", StringComparison.Ordinal))
+            {
+                return Json(Record);
+            }
+
+            if (path.EndsWith("/avatars", StringComparison.Ordinal) &&
+                uri?.Query.Contains("user=me", StringComparison.Ordinal) == true)
+            {
+                Interlocked.Increment(ref _libraryRequests);
+                return Json($"[{Record}]");
+            }
+
+            return Json("[]");
+        }
+
+        private const string Record = """
+            {
+              "id": "avtr_own_pixel",
+              "name": "pixel-ft_uwu",
+              "authorId": "usr_me",
+              "authorName": "RichuTru",
+              "releaseStatus": "private",
+              "thumbnailImageUrl": "https://api.vrchat.cloud/api/1/image/file_pixel/1/256",
+              "created_at": "2026-01-02T03:04:05Z",
+              "updated_at": "2026-02-03T04:05:06Z",
+              "unityPackages": [
+                { "platform": "standalonewindows", "performanceRating": "VeryPoor" },
+                { "platform": "android", "variant": "impostor", "performanceRating": "Excellent" }
+              ]
+            }
+            """;
+
+        private static Task<HttpResponseMessage> Json(string json)
+            => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(json, Encoding.UTF8, "application/json")
+            });
     }
 
     private sealed class ActivityAvatarHandler : HttpMessageHandler

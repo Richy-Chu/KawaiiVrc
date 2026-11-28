@@ -920,7 +920,10 @@ public sealed class ActivityFeedViewModel : ViewModelBase
         try
         {
             var avatar = await _api.GetAvatarAsync(avatarId);
-            if (avatar is null || avatar.IsPrivate || avatar.IsUnavailable)
+            // A private record that VRChat answers is still this row's avatar, and its
+            // picture is what the row should draw. Only a record VRChat will not expose is
+            // left without one.
+            if (avatar is null || avatar.IsUnavailable)
             {
                 return null;
             }
@@ -1267,6 +1270,36 @@ public sealed class ActivityFeedViewModel : ViewModelBase
                         ? "the player's current record refused the id: private"
                         : "a saved id was refused: no name search may replace it");
                 return;
+            }
+
+            if (_accountId is not null &&
+                string.Equals(entry.UserId, _accountId, StringComparison.Ordinal))
+            {
+                // This account's own private uploads never appear in a public index, and the
+                // log gives no id, so the account's own library is what names its own switch.
+                var own = await _api.FindOwnAvatarAsync(avatarName, avatarAuthor);
+                if (own is not null)
+                {
+                    entry.AvatarId = own.Id;
+                    var ownImage = AvatarImage(own);
+                    if (!string.IsNullOrWhiteSpace(ownImage))
+                    {
+                        entry.AvatarUrl = ownImage;
+                        entry.AvatarPictureSource = "Your own VRChat avatar library";
+                    }
+
+                    entry.SetAvatarName(string.IsNullOrWhiteSpace(own.Name) ? avatarName : own.Name);
+                    AvatarLookupCache.Remember(own);
+                    AvatarPictureDiagnostics.Record(
+                        "row-own-library",
+                        entry.UserId,
+                        avatarName,
+                        entry.AvatarAuthor,
+                        entry.AvatarUrl,
+                        "the signed-in account's own avatar record");
+                    SaveHistory();
+                    return;
+                }
             }
 
             var match = await FindLoggedAvatarAsync(avatarName, avatarAuthor);

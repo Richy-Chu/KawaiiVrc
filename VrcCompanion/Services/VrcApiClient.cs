@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Http;
@@ -1719,7 +1720,94 @@ public sealed class VrcApiClient : IDisposable
             }
         }
 
+        // The grid just loaded the same library a log-row lookup needs, so keep it.
+        _ownAvatars = avatars;
         return avatars;
+    }
+
+    private IReadOnlyList<Avatar>? _ownAvatars;
+    private readonly SemaphoreSlim _ownAvatarsGate = new(1, 1);
+
+    /// <summary>
+    /// Every avatar the signed-in account owns, private ones included. VRChat only returns
+    /// this account's own uploads here, and it carries the picture, creator, platforms,
+    /// dates and release status that public indexes cannot expose for a private avatar.
+    /// Loaded once and reused, so a log row's lookup is not another full library download.
+    /// </summary>
+    public async Task<IReadOnlyList<Avatar>> GetOwnAvatarsAsync(
+        CancellationToken cancellationToken = default)
+    {
+        if (_ownAvatars is { } cached)
+        {
+            return cached;
+        }
+
+        await _ownAvatarsGate.WaitAsync(cancellationToken);
+        try
+        {
+            if (_ownAvatars is { } ready)
+            {
+                return ready;
+            }
+
+            var avatars = await GetAllAvatarsAsync(cancellationToken);
+            _ownAvatars = avatars;
+            return avatars;
+        }
+        finally
+        {
+            _ownAvatarsGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// This account's own avatar with the name the log wrote. A log line names the avatar but
+    /// never its id, and a private upload is exactly what no public index can return, so the
+    /// account's own record is the authority for a switch made by this account. An author the
+    /// log named has to agree with the record; with no author a name that matches more than
+    /// one upload stays ambiguous and is refused rather than guessed.
+    /// </summary>
+    public async Task<Avatar?> FindOwnAvatarAsync(
+        string? name,
+        string? author,
+        CancellationToken cancellationToken = default)
+    {
+        var wanted = (name ?? string.Empty).Trim();
+        if (wanted.Length == 0)
+        {
+            return null;
+        }
+
+        IReadOnlyList<Avatar> library;
+        try
+        {
+            library = await GetOwnAvatarsAsync(cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"own avatar library: {ex.Message}");
+            return null;
+        }
+
+        var candidates = library
+            .Where(avatar => !string.IsNullOrWhiteSpace(avatar.Id) &&
+                             string.Equals(avatar.Name?.Trim(), wanted, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (candidates.Count == 0)
+        {
+            return null;
+        }
+
+        if (!string.IsNullOrWhiteSpace(author))
+        {
+            // The log named a creator, so only that creator's upload is this avatar. A
+            // single same-named upload by somebody else is a different avatar.
+            return candidates.FirstOrDefault(avatar =>
+                !string.IsNullOrWhiteSpace(avatar.AuthorName) &&
+                ImageUrlHelper.AuthorFits(avatar.AuthorName, author));
+        }
+
+        return candidates.Count == 1 ? candidates[0] : null;
     }
 
     /// <summary>
@@ -3915,6 +4003,7 @@ public sealed class VrcApiClient : IDisposable
         _friendsCacheOnlineOnly = false;
         _blockedUsersCache = null;
         _myGroupsCache = null;
+        _ownAvatars = null;
         _myGroupsCacheUserId = null;
         _userGroupsCache.Clear();
     }

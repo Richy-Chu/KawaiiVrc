@@ -41,6 +41,35 @@ public sealed class AvatarSecurityTests
     }
 
     [Fact]
+    public void ACheckingCardNeverClaimsToBeUnavailable()
+    {
+        var avatar = new Avatar
+        {
+            Id = "avtr_pending",
+            Name = "pixel-ft_uwu",
+            ReleaseStatus = string.Empty,
+            IsRecordPending = true
+        };
+
+        // Before VRChat answers, the card says it is checking. Labelling it unavailable
+        // was what made public and private avatars look broken.
+        Assert.Equal("Checking VRChat…", avatar.ReleaseStatusLabel);
+        Assert.Equal("CHECKING", avatar.ReleaseStatusBadge);
+        Assert.False(avatar.ShowViewOnly);
+        Assert.False(avatar.CanUse);
+        Assert.Equal("pixel-ft_uwu", avatar.DisplayName);
+        Assert.Equal("P", avatar.Monogram);
+
+        avatar.SettleRecord();
+
+        Assert.False(avatar.IsRecordPending);
+        Assert.Equal("Unavailable", avatar.ReleaseStatusLabel);
+        Assert.False(avatar.CanUse);
+        Assert.True(avatar.ShowViewOnly);
+        Assert.Contains("did not report", avatar.PictureSource, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public void UnscannedProviderRowRemainsUsable()
     {
         const string json = """

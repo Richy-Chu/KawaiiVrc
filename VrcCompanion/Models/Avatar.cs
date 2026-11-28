@@ -16,6 +16,7 @@ public sealed class Avatar : INotifyPropertyChanged
     private bool _isLocalFavorite;
     private bool _isOwnedByCurrentUser;
     private string _pictureSource = string.Empty;
+    private bool _isRecordPending;
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -197,11 +198,55 @@ public sealed class Avatar : INotifyPropertyChanged
         ? "No description provided."
         : Description.Trim();
 
-    public string ReleaseStatusLabel => string.IsNullOrWhiteSpace(ReleaseStatus)
-        ? "Unknown"
+    /// <summary>
+    /// The card is still waiting for VRChat to answer for this avatar. It must not label the
+    /// avatar private, public or unavailable while the lookup is running: the old placeholder
+    /// claimed "Unavailable" for avatars that were simply not resolved yet.
+    /// </summary>
+    [JsonIgnore]
+    public bool IsRecordPending
+    {
+        get => _isRecordPending;
+        set
+        {
+            if (_isRecordPending == value)
+            {
+                return;
+            }
+
+            _isRecordPending = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
+        }
+    }
+
+    public string ReleaseStatusLabel => IsRecordPending
+        ? "Checking VRChat…"
+        : string.IsNullOrWhiteSpace(ReleaseStatus)
+            ? "Unknown"
+            : IsUnavailable
+                ? "Unavailable"
+                : ReleaseStatus.ToLowerInvariant() switch
+                {
+                    "public" => "Public",
+                    "private" => "Private",
+                    "hidden" => "Unlisted",
+                    _ => char.ToUpperInvariant(ReleaseStatus[0]) + ReleaseStatus[1..]
+                };
+
+    /// <summary>One sentence naming who may find, see and wear this avatar.</summary>
+    public string VisibilityText => IsRecordPending
+        ? "VRChat has not answered for this avatar yet"
         : IsUnavailable
-            ? "Unavailable"
-            : char.ToUpperInvariant(ReleaseStatus[0]) + ReleaseStatus[1..];
+            ? "VRChat did not report this avatar's record"
+            : ReleaseStatus.ToLowerInvariant() switch
+            {
+                "public" => "Public — anyone can find and wear it",
+                "private" => IsOwnedByCurrentUser
+                    ? "Private — this avatar is yours, so you can wear it"
+                    : "Private — only its owner can wear it",
+                "hidden" => "Unlisted — anyone with its link can wear it",
+                _ => "VRChat did not report this avatar's visibility"
+            };
 
     /// <summary>Which community index supplied this row (empty for VRChat itself).</summary>
     public string SourceName { get; set; } = string.Empty;
@@ -230,7 +275,8 @@ public sealed class Avatar : INotifyPropertyChanged
     public bool IsUnavailable => string.Equals(ReleaseStatus, "unavailable", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Your own private avatars are usable; another user's private avatar is not.</summary>
-    public bool CanUse => (!IsPrivate || IsOwnedByCurrentUser) &&
+    public bool CanUse => !IsRecordPending &&
+                          (!IsPrivate || IsOwnedByCurrentUser) &&
                           !IsUnavailable &&
                           !HasSecurityCheckFailed &&
                           !string.IsNullOrWhiteSpace(Id);
@@ -246,16 +292,126 @@ public sealed class Avatar : INotifyPropertyChanged
                 : "Private — only the owner can wear it"
             : string.Empty;
 
-    public bool ShowPrivacyHint => IsPrivate || IsUnavailable;
+    public bool ShowPrivacyHint => !IsRecordPending && (IsPrivate || IsUnavailable);
+
+    /// <summary>The picture is covered by "VIEW ONLY" only when the answer is known.</summary>
+    public bool ShowViewOnly => !CanUse && !IsRecordPending;
 
     public string SecurityCheckFailedHint => HasSecurityCheckFailed
         ? "Security checks failed — VRChat will not load, wear, or favourite this avatar"
         : string.Empty;
 
     /// <summary>Short chip text shown on search cards: PUBLIC / PRIVATE / etc.</summary>
-    public string ReleaseStatusBadge => string.IsNullOrWhiteSpace(ReleaseStatus)
-        ? "UNKNOWN"
-        : ReleaseStatus.ToUpperInvariant();
+    public string ReleaseStatusBadge => IsRecordPending
+        ? "CHECKING"
+        : string.IsNullOrWhiteSpace(ReleaseStatus)
+            ? "UNKNOWN"
+            : string.Equals(ReleaseStatus, "hidden", StringComparison.OrdinalIgnoreCase)
+                ? "UNLISTED"
+                : ReleaseStatus.ToUpperInvariant();
+
+    /// <summary>The card names its creator, or says VRChat did not report one.</summary>
+    public bool HasAuthorName => !string.IsNullOrWhiteSpace(AuthorName);
+
+    public string AuthorText => HasAuthorName ? $"by {AuthorName.Trim()}" : "Creator not reported";
+
+    /// <summary>True when the card has a picture URL to draw (it may still fail to load).</summary>
+    public bool HasPicture => !string.IsNullOrWhiteSpace(DisplayImageUrl);
+
+    /// <summary>A large initial stands in for a missing picture instead of an empty box.</summary>
+    public string Monogram
+    {
+        get
+        {
+            var name = DisplayName.Trim();
+            if (name.Length == 0)
+            {
+                return "?";
+            }
+
+            // Take the first text element, not the first UTF-16 unit: avatar names often
+            // start with an emoji, and half a surrogate pair draws a broken glyph.
+            return System.Globalization.StringInfo.GetNextTextElement(name).ToUpperInvariant();
+        }
+    }
+
+    /// <summary>
+    /// VRChat's performance rating for every platform bundle it actually exposes, in the
+    /// same PC / Quest / iOS order its own details page uses. An impostor bundle is not an
+    /// upload, and a platform with no bundle is reported as not available.
+    /// </summary>
+    public IReadOnlyList<string> PerformanceLabels
+    {
+        get
+        {
+            var ratings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var package in UnityPackages.Where(package => !package.IsImpostor))
+            {
+                var platform = PlatformLabel(package.Platform);
+                if (platform.Length > 0 && !ratings.ContainsKey(platform))
+                {
+                    ratings[platform] = PerformanceLabel(package.PerformanceRating);
+                }
+            }
+
+            return new[] { "PC", "Quest", "iOS" }
+                .Select(platform => $"{platform}: {(ratings.TryGetValue(platform, out var rating) ? rating : "Not available")}")
+                .ToList();
+        }
+    }
+
+    public bool HasPerformance => UnityPackages.Any(package => !package.IsImpostor);
+
+    public string PerformanceText => HasPerformance
+        ? string.Join(" · ", PerformanceLabels)
+        : "Not reported";
+
+    private static string PerformanceLabel(string? rating)
+    {
+        var value = rating?.Trim();
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return "Not rated";
+        }
+
+        return string.Equals(value, "VeryPoor", StringComparison.OrdinalIgnoreCase)
+            ? "Very Poor"
+            : char.ToUpperInvariant(value[0]) + value[1..];
+    }
+
+    /// <summary>
+    /// Stops promising a lookup that has finished without an answer, so the card can say what
+    /// it actually knows instead of staying on "Looking it up…" forever.
+    /// </summary>
+    public void SettleRecord()
+    {
+        if (!IsRecordPending)
+        {
+            return;
+        }
+
+        IsRecordPending = false;
+        if (string.IsNullOrWhiteSpace(ReleaseStatus))
+        {
+            // The lookup is over and nothing answered: this is now a genuinely unavailable
+            // record, and the card must not offer to wear an id VRChat never confirmed.
+            ReleaseStatus = "unavailable";
+        }
+
+        if (string.IsNullOrWhiteSpace(PictureSource) ||
+            string.Equals(PictureSource, "Looking it up…", StringComparison.Ordinal))
+        {
+            PictureSource = HasPicture
+                ? "This row's own picture (VRChat did not report the record)"
+                : "None - VRChat did not report this avatar's picture";
+        }
+
+        Description =
+            "VRChat and the public indexes did not report this avatar's record. It may be " +
+            "private, deleted or unlisted, so only what the log and the player's own record " +
+            "named is shown.";
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
+    }
 
     private IEnumerable<string> PlatformNames
     {
