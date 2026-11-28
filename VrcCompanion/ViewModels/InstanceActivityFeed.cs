@@ -32,6 +32,9 @@ public sealed class InstanceActivityFeed : ViewModelBase
     private readonly HashSet<string> _personImageLookups = new(StringComparer.Ordinal);
     private readonly HashSet<string> _personAvatarLookupsDone = new(StringComparer.Ordinal);
     private Func<string, string, Task<PersonLookup?>>? _personLookup;
+    private Func<string, string?, Task<string?>>? _avatarIdImageResolver;
+    private readonly Dictionary<string, string> _avatarIdImages = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _avatarIdImageLookups = new(StringComparer.Ordinal);
 
     /// <summary>
     /// What VRChat's user record gives an avatar row: the player's id, so the row can open
@@ -150,6 +153,17 @@ public sealed class InstanceActivityFeed : ViewModelBase
     public void SetAvatarImageResolver(Func<string, string?, Task<string?>>? resolver)
     {
         _avatarImageResolver = resolver;
+        ResolvePageAvatarImages();
+    }
+
+    /// <summary>
+    /// The picture of the avatar a row's own id names. A row keeps that id even when the
+    /// player's profile does not name its avatar, so this is what fills the slot without
+    /// drawing the avatar they wore before the switch: the record's own name is the check.
+    /// </summary>
+    public void SetAvatarIdImageResolver(Func<string, string?, Task<string?>>? resolver)
+    {
+        _avatarIdImageResolver = resolver;
         ResolvePageAvatarImages();
     }
 
@@ -418,6 +432,28 @@ public sealed class InstanceActivityFeed : ViewModelBase
                     personAvatar.AvatarAuthor);
             }
 
+            // The row's own avatar id is exact, and the record it names has to carry the name
+            // the log wrote, so this fills the slot before a name search can answer with a
+            // namesake - and it is the only picture a profile that names no avatar may supply.
+            var ownAvatarId = item.OwnAvatarId;
+            if (_avatarIdImageResolver is not null &&
+                !string.IsNullOrWhiteSpace(ownAvatarId) &&
+                !item.HasOwnAvatarImage)
+            {
+                if (_avatarIdImages.TryGetValue(ownAvatarId, out var ownAvatarImage))
+                {
+                    if (!string.IsNullOrWhiteSpace(ownAvatarImage))
+                    {
+                        item.SetOwnAvatarImage(ownAvatarImage);
+                    }
+                }
+                else if (!string.IsNullOrWhiteSpace(item.AvatarName) &&
+                         _avatarIdImageLookups.Add(ownAvatarId))
+                {
+                    _ = ResolveOwnAvatarImageAsync(ownAvatarId, item.AvatarName);
+                }
+            }
+
             var key = AvatarKey(item.AvatarName, item.AvatarAuthor);
             if (_avatarImages.TryGetValue(key, out var knownAvatar))
             {
@@ -435,8 +471,11 @@ public sealed class InstanceActivityFeed : ViewModelBase
             // The name search is the fallback, so it waits for the player's own record
             // first: when that record has an avatar picture there is nothing ambiguous
             // left to search for.
+            // A profile that names the avatar (or the id's own record) already filled the
+            // slot. A profile that names none has not: its picture may be the one worn before
+            // the switch, so the name the log wrote still has to be searched.
             if (_avatarImageResolver is not null &&
-                !_personAvatars.ContainsKey(personKey) &&
+                !item.HasOwnAvatarImage &&
                 (_personLookup is null || _personAvatarLookupsDone.Contains(personKey)) &&
                 _avatarImageLookups.Add(key))
             {
@@ -565,6 +604,39 @@ public sealed class InstanceActivityFeed : ViewModelBase
         catch (Exception ex)
         {
             Debug.WriteLine($"instance avatar image {avatarName}: {ex.Message}");
+        }
+    }
+
+    private async Task ResolveOwnAvatarImageAsync(string avatarId, string avatarName)
+    {
+        var resolver = _avatarIdImageResolver;
+        if (resolver is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var url = (await resolver(avatarId, avatarName))?.Trim();
+            _avatarIdImages[avatarId] = url ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(url))
+            {
+                return;
+            }
+
+            foreach (var item in Activity)
+            {
+                if (item.IsAvatarChange &&
+                    string.Equals(item.OwnAvatarId, avatarId, StringComparison.Ordinal) &&
+                    string.Equals(item.AvatarName, avatarName, StringComparison.OrdinalIgnoreCase))
+                {
+                    item.SetOwnAvatarImage(url);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"instance avatar id image {avatarId}: {ex.Message}");
         }
     }
 

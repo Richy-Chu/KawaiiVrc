@@ -2861,6 +2861,13 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             ActivityFeedViewModel.ResolveLoggedAvatarImageAsync);
         InstanceViewModel.ActivityFeed.SetAvatarImageResolver(
             ActivityFeedViewModel.ResolveLoggedAvatarImageAsync);
+        // A row keeps its avatar id even when the player's profile does not name the avatar,
+        // and that id's own record is what supplies the picture: a record naming another
+        // avatar (the one worn before the switch) is refused instead of drawn.
+        ContextViewModel.ActivityFeed.SetAvatarIdImageResolver(
+            ActivityFeedViewModel.ResolveAvatarPictureByIdAsync);
+        InstanceViewModel.ActivityFeed.SetAvatarIdImageResolver(
+            ActivityFeedViewModel.ResolveAvatarPictureByIdAsync);
         // Rows VRChat's log gave no user id still get the face Activity would draw:
         // their VRChat user record, found by id or by the exact display name.
         ContextViewModel.ActivityFeed.SetPersonLookup(FindActivityPersonAsync);

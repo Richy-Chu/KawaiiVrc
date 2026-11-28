@@ -52,7 +52,7 @@ public sealed class ActivityFeedViewModel : ViewModelBase
     private readonly Dictionary<string, string?> _resolvedAvatarNames = new(StringComparer.Ordinal);
     private readonly HashSet<string> _unresolvedAvatarImages = new(StringComparer.Ordinal);
     private const int MaxAvatarNameLookupsPerPass = 24;
-    private const int MaxAvatarPictureLookupsPerPass = 12;
+    private const int MaxAvatarPictureLookupsPerPass = 24;
     private const int MaxUnresolvedAvatarImages = 4_000;
     private Dictionary<string, BioBaseline> _bioBaselines = new(StringComparer.Ordinal);
     private VrcUser? _previousSelfUser;
@@ -728,7 +728,7 @@ public sealed class ActivityFeedViewModel : ViewModelBase
         var pictureConflicts = ImageUrlHelper.PicturesDiffer(entry.AvatarUrl, ownAvatarUrl);
         if (!pictureConflicts &&
             !string.IsNullOrWhiteSpace(friend.CurrentAvatar) &&
-            (nameMatches || (nameUnknown && !string.IsNullOrWhiteSpace(ownAvatarUrl))))
+            (nameMatches || nameUnknown))
         {
             entry.AvatarId = friend.CurrentAvatar;
             // The friend's own record gave this id, so it identifies the avatar even when
@@ -896,6 +896,59 @@ public sealed class ActivityFeedViewModel : ViewModelBase
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// The picture of the avatar an id names, taken only when that record answers with the
+    /// name the row is about. The instance activity box keeps a row's id even when the
+    /// player's profile does not name its avatar, and this is what supplies the picture for
+    /// it: a record that names another avatar (the one worn before the switch) is refused
+    /// instead of drawn. Returns null for a private or unavailable record.
+    /// </summary>
+    public async Task<string?> ResolveAvatarPictureByIdAsync(string avatarId, string? avatarName)
+    {
+        if (string.IsNullOrWhiteSpace(avatarId))
+        {
+            return null;
+        }
+
+        try
+        {
+            var avatar = await _api.GetAvatarAsync(avatarId);
+            if (avatar is null || avatar.IsPrivate || avatar.IsUnavailable)
+            {
+                return null;
+            }
+
+            if (!string.IsNullOrWhiteSpace(avatarName) &&
+                !string.IsNullOrWhiteSpace(avatar.Name) &&
+                !string.Equals(
+                    avatar.Name.Trim(),
+                    avatarName.Trim(),
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                AvatarPictureDiagnostics.Record(
+                    "instance-row",
+                    null,
+                    avatarName,
+                    null,
+                    null,
+                    $"the record for this id is another avatar ({avatar.Name}): not drawn");
+                return null;
+            }
+
+            var image = !string.IsNullOrWhiteSpace(avatar.ThumbnailImageUrl)
+                ? avatar.ThumbnailImageUrl
+                : avatar.ImageUrl;
+            return string.IsNullOrWhiteSpace(image)
+                ? null
+                : ImageUrlHelper.ToThumbnailUrl(image, 256) ?? image;
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"avatar id picture {avatarId}: {ex.Message}");
+            return null;
+        }
     }
 
     /// <summary>
@@ -1089,7 +1142,11 @@ public sealed class ActivityFeedViewModel : ViewModelBase
                             $"the record for this id is another avatar ({direct.Name}): not adopted");
                     }
 
-                    if (!direct.IsPrivate && !direct.IsUnavailable && authorFits && nameFits)
+                    // The id came with the row, so a creator that disagrees (a renamed uploader)
+                    // must not strand its picture; the record's own name is still the check
+                    // that it is this row's avatar.
+                    var recordIsThisAvatar = nameFits && (authorFits || entry.AvatarIdIsAuthoritative);
+                    if (!direct.IsPrivate && !direct.IsUnavailable && recordIsThisAvatar)
                     {
                         AvatarLookupCache.Remember(direct);
                         var directImage = !string.IsNullOrWhiteSpace(direct.ThumbnailImageUrl)

@@ -176,6 +176,20 @@ public sealed class InstanceActivityItem : INotifyPropertyChanged
         => ApplyAvatarImage(url, priority: 1, "index record by the name and creator the log wrote");
 
     /// <summary>
+    /// The picture of the exact avatar this row's id names, read from that avatar's own
+    /// record. The record's name has been checked against the log's, so this may replace a
+    /// fallback; a profile that does not name its avatar never gets this far.
+    /// </summary>
+    public void SetOwnAvatarImage(string? url)
+        => ApplyAvatarImage(url, priority: 3, "VRChat's record for this avatar's id");
+
+    /// <summary>The avatar id this row knows: the player's own record first, then the log's.</summary>
+    public string OwnAvatarId => _personAvatarId.Length > 0 ? _personAvatarId : Activity.AvatarId;
+
+    /// <summary>True when the slot draws an avatar rather than the person's face or nothing.</summary>
+    public bool HasOwnAvatarImage => _avatarImageUrl.Length > 0 && !_showsPersonPicture;
+
+    /// <summary>
     /// The avatar on the player's own VRChat profile, which is exactly the picture the
     /// Activity page draws on an "Avatar changed" row. A name search can return a
     /// different avatar that happens to share the name, so the player's own record wins
@@ -247,13 +261,15 @@ public sealed class InstanceActivityItem : INotifyPropertyChanged
             }
         }
 
-        // The profile's own avatar outranks a name search even when VRChat omits that
-        // avatar's name: the search can answer with a different avatar that shares the
-        // name, which is exactly the picture a row must not draw.
+        // A profile that names the avatar the log wrote is the authority for that avatar's
+        // picture. A profile that names nothing is not: right after a switch it still
+        // describes the avatar the player wore before it, and drawing that picture is the
+        // borrow the Activity page had. Its id and author are still taken above; the picture
+        // comes from that id's own record instead (SetOwnAvatarImage).
         ApplyAvatarImage(
-            sameAvatar ? url : null,
+            sameAvatar && name.Length > 0 ? url : null,
             priority: 2,
-            "the player's own current VRChat record");
+            "the player's own VRChat record - this avatar's name");
     }
 
     private void ApplyAvatarImage(string? url, int priority, string source)
@@ -285,6 +301,7 @@ public sealed class InstanceActivityItem : INotifyPropertyChanged
     {
         if (string.Equals(_avatarImageUrl, next, StringComparison.Ordinal))
         {
+            _avatarPictureSource = source;
             return;
         }
 
@@ -299,6 +316,7 @@ public sealed class InstanceActivityItem : INotifyPropertyChanged
             source);
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(AvatarImageUrl)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HasAvatarImage)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HasOwnAvatarImage)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(AvatarImageTooltip)));
     }
 

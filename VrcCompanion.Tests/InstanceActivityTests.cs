@@ -852,7 +852,7 @@ public class InstanceActivityTests
     }
 
     [Fact]
-    public void ThePlayersOwnAvatarBeatsASameNamedAvatarFromTheSearch()
+    public void AProfileThatNamesTheAvatarBeatsASameNamedAvatarFromTheSearch()
     {
         const string own = "https://files.vrchat.cloud/chloe-davina.png";
         var searches = 0;
@@ -863,17 +863,74 @@ public class InstanceActivityTests
             return Task.FromResult<string?>("https://files.vrchat.cloud/someone-elses-davina.png");
         });
         feed.SetPersonLookup((_, _) => Task.FromResult<InstanceActivityFeed.PersonLookup?>(
-            new InstanceActivityFeed.PersonLookup(SomeoneId, null, own)));
+            new InstanceActivityFeed.PersonLookup(
+                SomeoneId,
+                null,
+                own,
+                "avtr_own_davina",
+                "DAVINA",
+                "Jamuu")));
 
         feed.Apply(new[] { AvatarRow("chloe", "DAVINA", "Jamuu", 1) });
 
-        // Her own record says which DAVINA she wears, so the ambiguous name search is not
-        // even asked - it used to hand back a different avatar that shares the name.
+        // The profile names the same DAVINA the log did, so the ambiguous name search is
+        // not even asked - it used to hand back a different avatar that shares the name.
         var row = Assert.Single(feed.Activity);
         Assert.Equal(own, row.AvatarImageUrl);
         Assert.Equal(own, row.AvatarEntry!.AvatarUrl);
         Assert.Equal(0, searches);
         Assert.DoesNotContain("profile picture", row.AvatarImageTooltip);
+    }
+
+    [Fact]
+    public void AProfileThatNamesNoAvatarCannotSupplyTheRowsPicture()
+    {
+        // Right after a switch the profile still describes the avatar worn before it, so an
+        // unnamed profile picture is exactly the borrowed one.
+        var feed = new InstanceActivityFeed();
+        feed.SetAvatarImageResolver((_, _) =>
+            Task.FromResult<string?>("https://files.vrchat.cloud/searched-davina.png"));
+        feed.SetPersonLookup((_, _) => Task.FromResult<InstanceActivityFeed.PersonLookup?>(
+            new InstanceActivityFeed.PersonLookup(
+                SomeoneId,
+                null,
+                "https://files.vrchat.cloud/previous-avatar.png",
+                "avtr_previous")));
+
+        feed.Apply(new[] { AvatarRow("chloe", "DAVINA", "Jamuu", 1) });
+
+        var row = Assert.Single(feed.Activity);
+        Assert.Equal("https://files.vrchat.cloud/searched-davina.png", row.AvatarImageUrl);
+        // The id is still kept, so View avatar opens the record and a private avatar stays private.
+        Assert.Equal("avtr_previous", row.AvatarEntry!.AvatarId);
+    }
+
+    [Fact]
+    public void ARowsOwnIdSuppliesItsPictureWhenTheProfileNamesNothing()
+    {
+        const string own = "https://files.vrchat.cloud/own-davina.png";
+        var feed = new InstanceActivityFeed();
+        feed.SetAvatarIdImageResolver((id, name) =>
+            Task.FromResult<string?>(
+                string.Equals(id, "avtr_own_davina", StringComparison.Ordinal) &&
+                string.Equals(name, "DAVINA", StringComparison.OrdinalIgnoreCase)
+                    ? own
+                    : null));
+        feed.SetPersonLookup((_, _) => Task.FromResult<InstanceActivityFeed.PersonLookup?>(
+            new InstanceActivityFeed.PersonLookup(
+                SomeoneId,
+                null,
+                "https://files.vrchat.cloud/previous-avatar.png",
+                "avtr_own_davina",
+                null)));
+
+        feed.Apply(new[] { AvatarRow("chloe", "DAVINA", "Jamuu", 1) });
+
+        // The profile named no avatar, so its picture is not drawn; the id it gave is exact,
+        // and the record for it names DAVINA, which is what supplies the picture.
+        Settle.Until(() => feed.Activity.Single().AvatarImageUrl == own);
+        var row = Assert.Single(feed.Activity);
+        Assert.Equal("VRChat's record for this avatar's id", row.AvatarEntry!.AvatarPictureSource);
     }
 
     [Fact]
@@ -955,12 +1012,25 @@ public class InstanceActivityTests
     }
 
     [Fact]
-    public void AnAvatarFoundByNameCannotReplaceThePlayersOwnAvatar()
+    public void AnUnnamedProfileAvatarCannotReplaceTheNameSearchedAvatar()
+    {
+        var row = new InstanceActivityItem(AvatarRow("chloe", "DAVINA", "Jamuu", 1));
+
+        row.SetPersonAvatarImage("https://files.vrchat.cloud/previous-avatar.png");
+        row.SetAvatarImage("https://files.vrchat.cloud/other-davina.png");
+
+        // A profile that does not name the avatar may describe the one worn before the
+        // switch, so the row draws the avatar the log named instead.
+        Assert.Equal("https://files.vrchat.cloud/other-davina.png", row.AvatarImageUrl);
+    }
+
+    [Fact]
+    public void AProfileThatNamesTheAvatarStillBeatsTheNameSearch()
     {
         const string own = "https://files.vrchat.cloud/own.png";
         var row = new InstanceActivityItem(AvatarRow("chloe", "DAVINA", "Jamuu", 1));
 
-        row.SetPersonAvatarImage(own);
+        row.SetPersonAvatarImage(own, "avtr_own", "DAVINA", "Jamuu");
         row.SetAvatarImage("https://files.vrchat.cloud/other-davina.png");
 
         Assert.Equal(own, row.AvatarImageUrl);
