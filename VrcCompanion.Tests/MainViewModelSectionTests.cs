@@ -1322,6 +1322,52 @@ public class MainViewModelSectionTests
     }
 
     [Fact]
+    public void ASelfSwitchReReadsTheAccountRecordWhenTheLoadedCopyHasNoAvatar()
+    {
+        RunOnSta(() =>
+        {
+            var handler = new AccountRecordOnlyAvatarHandler();
+            TestHooks.UseCommunityHandler(handler);
+            try
+            {
+                using var api = new VrcApiClient(null, handler);
+                // The loaded copy of this account carries no avatar at all: resuming a session
+                // does that, and the own library endpoint failing must not lose the card.
+                var me = new VrcUser { Id = "usr_me", DisplayName = "RichuTru", Username = "richu" };
+                TestHooks.SetCurrentUser(api, me);
+                var shell = new MainViewModel(api);
+                TestHooks.SetLoggedIn(shell);
+                TestHooks.SetCurrentUser(shell, me);
+                var avatars = new AvatarViewModel(api);
+                TestHooks.AttachAvatarViewModel(shell, avatars);
+
+                var entry = new ActivityEntry
+                {
+                    Type = ActivityType.AvatarChanged,
+                    UserId = "usr_me",
+                    DisplayName = "RichuTru",
+                    IsSelf = true,
+                    AvatarName = "pixal-ft_uwu",
+                    AvatarAuthor = "RichuTru",
+                    Details = "changed avatar · pixal-ft_uwu"
+                };
+
+                shell.OpenActivityAvatarCommand.Execute(entry);
+                Settle.Until(() => avatars.SelectedAvatar?.Id == "avtr_own_pixel");
+
+                Assert.Equal("pixel-ft_uwu", avatars.SelectedAvatar!.Name);
+                Assert.True(avatars.SelectedAvatar.CanUse);
+                Assert.Contains("file_pixel", avatars.SelectedAvatar.DisplayImageUrl);
+                Assert.True(handler.AccountReads >= 1);
+            }
+            finally
+            {
+                TestHooks.UseCommunityHandler(null);
+            }
+        });
+    }
+
+    [Fact]
     public void ASelfSwitchResolvesFromTheAccountRecordWithoutAnySearch()
     {
         RunOnSta(() =>
@@ -1475,7 +1521,7 @@ public class MainViewModelSectionTests
             return Json("[]");
         }
 
-        private const string Record = """
+        internal const string Record = """
             {
               "id": "avtr_own_pixel",
               "name": "pixel-ft_uwu",
@@ -1491,6 +1537,58 @@ public class MainViewModelSectionTests
               ]
             }
             """;
+
+        private static Task<HttpResponseMessage> Json(string json)
+            => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(json, Encoding.UTF8, "application/json")
+            });
+    }
+
+    /// <summary>
+    /// The loaded session copy has no avatar, but /auth/user does. The own library endpoint
+    /// fails, so only a fresh account read can answer.
+    /// </summary>
+    private sealed class AccountRecordOnlyAvatarHandler : HttpMessageHandler
+    {
+        private int _accountReads;
+
+        public int AccountReads => Volatile.Read(ref _accountReads);
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            var uri = request.RequestUri;
+            var path = uri?.AbsolutePath ?? string.Empty;
+            if (path.EndsWith("/auth/user", StringComparison.Ordinal))
+            {
+                Interlocked.Increment(ref _accountReads);
+                return Json("""
+                    {
+                      "id": "usr_me",
+                      "displayName": "RichuTru",
+                      "username": "richu",
+                      "currentAvatar": "avtr_own_pixel",
+                      "currentAvatarName": "pixel-ft_uwu",
+                      "currentAvatarThumbnailImageUrl": "https://api.vrchat.cloud/api/1/image/file_pixel/1/256"
+                    }
+                    """);
+            }
+
+            if (path.EndsWith("/avatars", StringComparison.Ordinal) &&
+                uri?.Query.Contains("user=me", StringComparison.Ordinal) == true)
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.InternalServerError));
+            }
+
+            if (path.Contains("/avatars/avtr_own_pixel", StringComparison.Ordinal))
+            {
+                return Json(OwnAvatarLibraryHandler.Record);
+            }
+
+            return Json("[]");
+        }
 
         private static Task<HttpResponseMessage> Json(string json)
             => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)

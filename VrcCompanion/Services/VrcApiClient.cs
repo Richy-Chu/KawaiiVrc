@@ -3358,7 +3358,15 @@ public sealed class VrcApiClient : IDisposable
         var me = CurrentUser;
         if (me is null ||
             string.IsNullOrWhiteSpace(me.CurrentAvatar) ||
-            string.IsNullOrWhiteSpace(name) ||
+            string.IsNullOrWhiteSpace(name))
+        {
+            return null;
+        }
+
+        // A record that carries no name cannot contradict the log, so the avatar this account
+        // is wearing is still the one the switch selected. A record naming a different avatar
+        // is another switch and is refused.
+        if (!string.IsNullOrWhiteSpace(me.CurrentAvatarName) &&
             !ImageUrlHelper.AvatarNamesLikelyMatch(name, me.CurrentAvatarName))
         {
             return null;
@@ -3387,6 +3395,43 @@ public sealed class VrcApiClient : IDisposable
             ThumbnailImageUrl = image,
             ReleaseStatus = string.Empty
         };
+    }
+
+    /// <summary>
+    /// The account's own record for an avatar the log named, in the order that can actually
+    /// answer: the loaded account record, then a fresh /auth/user read (the record is the
+    /// authority on what this account wears, and VRChat's log never gives the id), then the
+    /// account's own avatar library for an older switch.
+    /// </summary>
+    public async Task<Avatar?> ResolveAccountAvatarAsync(
+        string? name,
+        string? author,
+        CancellationToken cancellationToken = default)
+    {
+        var known = KnownCurrentAvatarFor(name, author);
+        if (known is not null)
+        {
+            return known;
+        }
+
+        try
+        {
+            var result = await GetCurrentUserAsync(cancellationToken);
+            if (result.User is not null)
+            {
+                known = KnownCurrentAvatarFor(name, author);
+                if (known is not null)
+                {
+                    return known;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"own current avatar {name}: {ex.Message}");
+        }
+
+        return await FindOwnAvatarAsync(name, author, cancellationToken);
     }
 
     public async Task<Avatar?> GetAvatarAsync(string avatarId, CancellationToken cancellationToken = default)

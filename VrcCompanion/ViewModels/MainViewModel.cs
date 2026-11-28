@@ -6835,6 +6835,14 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         CurrentUser.CurrentAvatarName = logged.Name;
         CurrentUser.CurrentAvatarThumbnailImageUrl = image;
         CurrentUser.CurrentAvatarImageUrl = image;
+        if (string.IsNullOrWhiteSpace(avatarId))
+        {
+            // The name cache found nothing (VRChat's log and the record spell an own upload
+            // differently). The record is the authority on the id and picture, so read it;
+            // every later row and its card resolves from that instead of staying blank.
+            _ = RefreshSelfAvatarFromAccountAsync();
+        }
+
         ActivityFeedViewModel?.ApplySelfLoggedAvatarChange(
             CurrentUser,
             logged.Name,
@@ -6842,6 +6850,37 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             image,
             logged.AuthorName);
         OnAllPropertiesChanged();
+    }
+
+    /// <summary>
+    /// Re-reads /auth/user so the account's own current avatar (id and picture) is known even
+    /// when a name lookup could not resolve the switch. The record is the authority, and every
+    /// later own row resolves from it.
+    /// </summary>
+    private async Task RefreshSelfAvatarFromAccountAsync()
+    {
+        try
+        {
+            var result = await _api.GetCurrentUserAsync();
+            var user = result.User;
+            if (user is null ||
+                CurrentUser is null ||
+                !string.Equals(CurrentUser.Id, user.Id, StringComparison.Ordinal) ||
+                string.IsNullOrWhiteSpace(user.CurrentAvatar))
+            {
+                return;
+            }
+
+            CurrentUser.CurrentAvatar = user.CurrentAvatar;
+            CurrentUser.CurrentAvatarName = user.CurrentAvatarName;
+            CurrentUser.CurrentAvatarThumbnailImageUrl = user.CurrentAvatarThumbnailImageUrl;
+            CurrentUser.CurrentAvatarImageUrl = user.CurrentAvatarImageUrl;
+            OnAllPropertiesChanged();
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"refresh self avatar: {ex.Message}");
+        }
     }
 
     private void PollInstanceHistory()
@@ -9075,17 +9114,38 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     private async Task<Avatar?> ResolveActivityAvatarAsync(ActivityEntry entry)
     {
         var name = entry.EffectiveAvatarName;
-        // The account record already names the avatar this account is wearing, so a switch it
-        // just made resolves from it with no request and no search. VRChat's log can spell an
-        // own upload differently from its record, so the match is tolerant (see
-        // ImageUrlHelper.AvatarNamesLikelyMatch).
+        // The account record is the authority on what this account wears, so a switch it made
+        // resolves from it before any index search. VRChat's log gives no id and can spell an own
+        // upload differently from its record, so the match is tolerant (see
+        // ImageUrlHelper.AvatarNamesLikelyMatch) and /auth/user is re-read when the loaded copy
+        // has no answer.
         if (!string.IsNullOrWhiteSpace(name) && IsOwnActivityRow(entry))
         {
-            var known = _api.KnownCurrentAvatarFor(name, entry.AvatarAuthor);
+            Avatar? known = null;
+            try
+            {
+                known = await _api.ResolveAccountAvatarAsync(name, entry.AvatarAuthor);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"activity own avatar {name}: {ex.Message}");
+            }
+
+            // Last resort: an earlier switch by this account that already carries the avatar's
+            // id and picture, recorded when the account record named it.
+            known ??= OwnAvatarEvidence(name);
             if (known is not null)
             {
                 return await CompleteOwnAvatarAsync(entry, known, name);
             }
+
+            AvatarPictureDiagnostics.Record(
+                "popup-own-miss",
+                entry.UserId,
+                name,
+                entry.AvatarAuthor,
+                entry.AvatarUrl,
+                "no own record or stored own row named this avatar");
         }
 
         if (!entry.HasAvatar && !string.IsNullOrWhiteSpace(entry.UserId))
@@ -9249,30 +9309,6 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             catch (Exception ex)
             {
                 Debug.WriteLine($"activity avatar public id: {ex.Message}");
-            }
-        }
-
-        if (!string.IsNullOrWhiteSpace(name) && IsOwnActivityRow(entry))
-        {
-            // VRChat's log names the avatar but never its id, and this account's private
-            // uploads are exactly the records no public index can return. The account's own
-            // library carries the picture, creator, platforms, dates and release status, so
-            // it answers for a row about this account before any index can offer a namesake.
-            // Not the avatar this account wears now, so ask its own library - which also
-            // holds private uploads and avatars worn earlier.
-            Avatar? own = null;
-            try
-            {
-                own = await _api.FindOwnAvatarAsync(name, entry.AvatarAuthor);
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"activity own avatar {name}: {ex.Message}");
-            }
-
-            if (own is not null)
-            {
-                return await CompleteOwnAvatarAsync(entry, own, name);
             }
         }
 
@@ -9565,6 +9601,32 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                     fileId,
                     ImageUrlHelper.ExtractFileId(user.CurrentAvatarImageUrl),
                     StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A stored switch by this account that already carries the avatar's id and picture, taken
+    /// when the account record named it. A later switch to the same avatar can use it even when
+    /// the live record no longer names the avatar. It is this account's own row, so it cannot be
+    /// somebody else's avatar.
+    /// </summary>
+    private Avatar? OwnAvatarEvidence(string name)
+    {
+        var evidence = ActivityFeedViewModel?.FindOwnAvatarEvidence(name, _api.CurrentUser?.Id);
+        if (evidence is null)
+        {
+            return null;
+        }
+
+        return new Avatar
+        {
+            Id = evidence.AvatarId,
+            Name = string.IsNullOrWhiteSpace(evidence.EffectiveAvatarName)
+                ? name
+                : evidence.EffectiveAvatarName,
+            AuthorName = evidence.AvatarAuthor ?? string.Empty,
+            ImageUrl = evidence.AvatarUrl,
+            ThumbnailImageUrl = evidence.AvatarUrl
+        };
     }
 
     /// <summary>

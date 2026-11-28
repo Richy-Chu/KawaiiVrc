@@ -629,7 +629,9 @@ public sealed class ActivityFeedViewModel : ViewModelBase
     public void ApplyLoggedAvatarChange(
         VrcUser friend,
         string avatarName,
-        string? avatarAuthor)
+        string? avatarAuthor,
+        string? knownAvatarId = null,
+        string? knownImageUrl = null)
     {
         if (friend is null ||
             string.IsNullOrWhiteSpace(friend.Id) ||
@@ -664,7 +666,23 @@ public sealed class ActivityFeedViewModel : ViewModelBase
         // history first, then resolve the public record by name in the
         // background so the row has a real image and a working View avatar
         // button instead of an empty circle.
-        ApplyKnownLoggedAvatar(entry, friend, avatarName);
+        ApplyKnownLoggedAvatar(entry, friend, avatarName, requireNameMatch: entry.IsSelf);
+
+        // A switch this account made arrives with the avatar the account is wearing (the caller
+        // read it), and VRChat's log never gives the id. Keep it on the row even when the profile
+        // object has not caught up, so View avatar and the row picture work immediately.
+        if (!entry.HasAvatar && !string.IsNullOrWhiteSpace(knownAvatarId))
+        {
+            entry.AvatarId = knownAvatarId;
+            entry.AvatarIdIsAuthoritative = true;
+        }
+
+        if (!entry.HasAvatarImage && !string.IsNullOrWhiteSpace(knownImageUrl))
+        {
+            entry.AvatarUrl = ImageUrlHelper.ToThumbnailUrl(knownImageUrl, 256) ?? knownImageUrl;
+            entry.AvatarPictureSource = "Your own VRChat avatar record";
+        }
+
         _allEntries = MergeEntries(_allEntries, new[] { entry });
         ApplyFilterAndSearch();
         HasLoaded = true;
@@ -689,7 +707,7 @@ public sealed class ActivityFeedViewModel : ViewModelBase
         string? imageUrl,
         string? avatarAuthor)
     {
-        ApplyLoggedAvatarChange(self, avatarName, avatarAuthor);
+        ApplyLoggedAvatarChange(self, avatarName, avatarAuthor, avatarId, imageUrl);
         if (_previousSelfUser is null ||
             !string.Equals(_previousSelfUser.Id, self.Id, StringComparison.Ordinal))
         {
@@ -703,7 +721,11 @@ public sealed class ActivityFeedViewModel : ViewModelBase
         _previousSelfUser.Location = self.Location;
     }
 
-    private void ApplyKnownLoggedAvatar(ActivityEntry entry, VrcUser friend, string avatarName)
+    private void ApplyKnownLoggedAvatar(
+        ActivityEntry entry,
+        VrcUser friend,
+        string avatarName,
+        bool requireNameMatch = false)
     {
         // The friend's own record is the authority on the avatar they wear, and its id
         // opens that exact record. A name search can hand back a different avatar that
@@ -730,10 +752,13 @@ public sealed class ActivityFeedViewModel : ViewModelBase
         // still describes the avatar the player wore before it - so its picture is exactly the
         // borrowed one. The id is kept: reading it answers with the avatar's own record and
         // name, which is what confirms a picture, and a private avatar stays private.
+        // A row about this account must not adopt the account's previous avatar just because
+        // the payload omits its name: right after a switch that payload is the avatar worn
+        // before it, and the self row is exactly the one that would then draw it.
         var pictureConflicts = ImageUrlHelper.PicturesDiffer(entry.AvatarUrl, ownAvatarUrl);
         if (!pictureConflicts &&
             !string.IsNullOrWhiteSpace(friend.CurrentAvatar) &&
-            (nameMatches || nameUnknown))
+            (nameMatches || (nameUnknown && !requireNameMatch)))
         {
             entry.AvatarId = friend.CurrentAvatar;
             // The friend's own record gave this id, so it identifies the avatar even when
@@ -1275,10 +1300,9 @@ public sealed class ActivityFeedViewModel : ViewModelBase
             if (_accountId is not null &&
                 string.Equals(entry.UserId, _accountId, StringComparison.Ordinal))
             {
-                // The account record already names the avatar this account wears, so it
-                // answers without a request - the fastest way to fill a just-made switch.
-                var own = _api.KnownCurrentAvatarFor(avatarName, avatarAuthor) ??
-                          await _api.FindOwnAvatarAsync(avatarName, avatarAuthor);
+                // The account record names the avatar this account wears, and when the loaded
+                // copy has no answer it is re-read before the own library is searched.
+                var own = await _api.ResolveAccountAvatarAsync(avatarName, avatarAuthor);
                 if (own is not null)
                 {
                     entry.AvatarId = own.Id;
@@ -1777,6 +1801,31 @@ public sealed class ActivityFeedViewModel : ViewModelBase
     private bool IsSelfUser(string? userId)
         => !string.IsNullOrWhiteSpace(_accountId) &&
            string.Equals(_accountId, userId, StringComparison.Ordinal);
+
+    /// <summary>
+    /// The most recent stored switch by this account that carries the avatar's id and picture for
+    /// a name the log spelled this way (or close enough). VRChat's log gives no id, so a later
+    /// switch to the same avatar reuses the one an earlier record confirmed.
+    /// </summary>
+    public ActivityEntry? FindOwnAvatarEvidence(string? name, string? accountId)
+    {
+        var wanted = (name ?? string.Empty).Trim();
+        if (wanted.Length == 0 || string.IsNullOrWhiteSpace(accountId))
+        {
+            return null;
+        }
+
+        return _allEntries
+            .Where(entry => entry.IsAvatarChange &&
+                            entry.IsSelf &&
+                            entry.HasAvatar &&
+                            entry.HasAvatarImage &&
+                            string.Equals(entry.UserId, accountId, StringComparison.Ordinal) &&
+                            (string.Equals(entry.EffectiveAvatarName, wanted, StringComparison.OrdinalIgnoreCase) ||
+                             ImageUrlHelper.AvatarNamesLikelyMatch(wanted, entry.EffectiveAvatarName)))
+            .OrderByDescending(entry => entry.Timestamp)
+            .FirstOrDefault();
+    }
 
     private void MarkSelfEntries(IEnumerable<ActivityEntry> entries)
     {
