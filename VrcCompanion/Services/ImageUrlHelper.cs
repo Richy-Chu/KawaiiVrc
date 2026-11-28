@@ -229,6 +229,93 @@ public static class ImageUrlHelper
                logged.Contains(avatar, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// True when a name VRChat's log wrote names an avatar record. VRChat does not always
+    /// spell them the same way: the log for the signed-in account's own upload reads
+    /// "pixal-ft_uwu" while the record itself is called "pixel-ft_uwu", and an exact
+    /// comparison left that switch unresolved forever. Only the viewer's own avatars are
+    /// matched this loosely (see VrcApiClient.FindOwnAvatarAsync), where a near name cannot
+    /// hand back somebody else's avatar.
+    /// </summary>
+    public static bool AvatarNamesLikelyMatch(string? logged, string? record)
+    {
+        var left = NormalizeAvatarName(logged);
+        var right = NormalizeAvatarName(record);
+        if (left.Length == 0 || right.Length == 0)
+        {
+            return false;
+        }
+
+        if (string.Equals(left, right, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        // Short names are too easy to confuse; only allow the log's own spelling slips.
+        if (left.Length < 4 || right.Length < 4 || Math.Abs(left.Length - right.Length) > 2)
+        {
+            return false;
+        }
+
+        var allowed = Math.Max(left.Length, right.Length) >= 8 ? 2 : 1;
+        return EditDistanceWithin(left, right, allowed);
+    }
+
+    /// <summary>Lower case letters and digits only, so punctuation and spacing do not matter.</summary>
+    private static string NormalizeAvatarName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return string.Empty;
+        }
+
+        var characters = new char[name.Length];
+        var length = 0;
+        foreach (var character in name)
+        {
+            if (char.IsLetterOrDigit(character))
+            {
+                characters[length++] = char.ToLowerInvariant(character);
+            }
+        }
+
+        return new string(characters, 0, length);
+    }
+
+    /// <summary>Bounded Levenshtein check; gives up as soon as the limit is passed.</summary>
+    private static bool EditDistanceWithin(string left, string right, int limit)
+    {
+        var previous = new int[right.Length + 1];
+        var current = new int[right.Length + 1];
+        for (var column = 0; column <= right.Length; column++)
+        {
+            previous[column] = column;
+        }
+
+        for (var row = 1; row <= left.Length; row++)
+        {
+            current[0] = row;
+            var rowMinimum = current[0];
+            for (var column = 1; column <= right.Length; column++)
+            {
+                var cost = left[row - 1] == right[column - 1] ? 0 : 1;
+                current[column] = Math.Min(
+                    Math.Min(current[column - 1] + 1, previous[column] + 1),
+                    previous[column - 1] + cost);
+                rowMinimum = Math.Min(rowMinimum, current[column]);
+            }
+
+            if (rowMinimum > limit)
+            {
+                return false;
+            }
+
+            (previous, current) = (current, previous);
+        }
+
+        return previous[right.Length] <= limit;
+    }
+
     private static string NormalizeAuthor(string? author)
         => (author ?? string.Empty).Trim().TrimStart('@').Trim('_', ' ').Trim();
 

@@ -1264,10 +1264,106 @@ public class MainViewModelSectionTests
                 Assert.False(avatar.IsRecordPending);
                 Assert.True(avatar.CanUse);
                 Assert.False(avatar.ShowViewOnly);
-                Assert.Equal("Your own VRChat avatar library", avatar.PictureSource);
+                Assert.Equal("Your own VRChat avatar record", avatar.PictureSource);
                 Assert.Equal("avtr_own_pixel", entry.AvatarId);
                 Assert.Contains("file_pixel", entry.AvatarUrl);
                 Assert.True(handler.LibraryRequests >= 1);
+            }
+            finally
+            {
+                TestHooks.UseCommunityHandler(null);
+            }
+        });
+    }
+
+    [Fact]
+    public void ASelfSwitchResolvesWhenTheLogSpellsTheAvatarDifferently()
+    {
+        RunOnSta(() =>
+        {
+            var handler = new OwnAvatarLibraryHandler();
+            TestHooks.UseCommunityHandler(handler);
+            try
+            {
+                using var api = new VrcApiClient(null, handler);
+                var me = new VrcUser { Id = "usr_me", DisplayName = "RichuTru", Username = "richu" };
+                TestHooks.SetCurrentUser(api, me);
+                var shell = new MainViewModel(api);
+                TestHooks.SetLoggedIn(shell);
+                TestHooks.SetCurrentUser(shell, me);
+                var avatars = new AvatarViewModel(api);
+                TestHooks.AttachAvatarViewModel(shell, avatars);
+
+                // VRChat's log really does write "pixal-ft_uwu" for an upload its record calls
+                // "pixel-ft_uwu". An exact name match left the card on "Checking" forever.
+                var entry = new ActivityEntry
+                {
+                    Type = ActivityType.AvatarChanged,
+                    UserId = "usr_me",
+                    DisplayName = "RichuTru",
+                    IsSelf = true,
+                    AvatarName = "pixal-ft_uwu",
+                    AvatarAuthor = "RichuTru",
+                    Details = "changed avatar · pixal-ft_uwu"
+                };
+
+                shell.OpenActivityAvatarCommand.Execute(entry);
+                Settle.Until(() => avatars.SelectedAvatar?.Id == "avtr_own_pixel");
+
+                Assert.Equal("pixel-ft_uwu", avatars.SelectedAvatar!.Name);
+                Assert.True(avatars.SelectedAvatar.IsPrivate);
+                Assert.True(avatars.SelectedAvatar.CanUse);
+            }
+            finally
+            {
+                TestHooks.UseCommunityHandler(null);
+            }
+        });
+    }
+
+    [Fact]
+    public void ASelfSwitchResolvesFromTheAccountRecordWithoutAnySearch()
+    {
+        RunOnSta(() =>
+        {
+            var handler = new OwnAvatarLibraryHandler();
+            TestHooks.UseCommunityHandler(handler);
+            try
+            {
+                using var api = new VrcApiClient(null, handler);
+                var me = new VrcUser
+                {
+                    Id = "usr_me",
+                    DisplayName = "RichuTru",
+                    Username = "richu",
+                    CurrentAvatar = "avtr_own_pixel",
+                    CurrentAvatarName = "pixel-ft_uwu",
+                    CurrentAvatarThumbnailImageUrl =
+                        "https://api.vrchat.cloud/api/1/image/file_pixel/1/256"
+                };
+                TestHooks.SetCurrentUser(api, me);
+                var shell = new MainViewModel(api);
+                TestHooks.SetLoggedIn(shell);
+                TestHooks.SetCurrentUser(shell, me);
+                var avatars = new AvatarViewModel(api);
+                TestHooks.AttachAvatarViewModel(shell, avatars);
+
+                var entry = new ActivityEntry
+                {
+                    Type = ActivityType.AvatarChanged,
+                    UserId = "usr_me",
+                    DisplayName = "RichuTru",
+                    IsSelf = true,
+                    AvatarName = "pixal-ft_uwu",
+                    Details = "changed avatar · pixal-ft_uwu"
+                };
+
+                shell.OpenActivityAvatarCommand.Execute(entry);
+                Settle.Until(() => avatars.SelectedAvatar?.Id == "avtr_own_pixel");
+
+                // The account record already names the avatar, so the library is never asked.
+                Assert.Equal(0, handler.LibraryRequests);
+                Assert.Contains("file_pixel", avatars.SelectedAvatar!.DisplayImageUrl);
             }
             finally
             {

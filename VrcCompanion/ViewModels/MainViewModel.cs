@@ -9023,7 +9023,18 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     {
         try
         {
-            var avatar = await ResolveActivityAvatarAsync(entry);
+            // A public index can take a long time (or never answer), and a card that keeps
+            // saying "Looking it up…" is what made this look broken. Give the lookup a
+            // deadline, end the pending state honestly, and still upgrade the card if the
+            // answer arrives afterwards.
+            var lookup = ResolveActivityAvatarAsync(entry);
+            var answered = await Task.WhenAny(lookup, Task.Delay(TimeSpan.FromSeconds(8)));
+            if (!ReferenceEquals(answered, lookup))
+            {
+                placeholder.SettleRecord();
+            }
+
+            var avatar = await lookup;
             if (avatar is null)
             {
                 // The lookup finished without an answer. The card was promising one, so it
@@ -9063,6 +9074,20 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
 
     private async Task<Avatar?> ResolveActivityAvatarAsync(ActivityEntry entry)
     {
+        var name = entry.EffectiveAvatarName;
+        // The account record already names the avatar this account is wearing, so a switch it
+        // just made resolves from it with no request and no search. VRChat's log can spell an
+        // own upload differently from its record, so the match is tolerant (see
+        // ImageUrlHelper.AvatarNamesLikelyMatch).
+        if (!string.IsNullOrWhiteSpace(name) && IsOwnActivityRow(entry))
+        {
+            var known = _api.KnownCurrentAvatarFor(name, entry.AvatarAuthor);
+            if (known is not null)
+            {
+                return await CompleteOwnAvatarAsync(entry, known, name);
+            }
+        }
+
         if (!entry.HasAvatar && !string.IsNullOrWhiteSpace(entry.UserId))
         {
             // Prefer the locally retained avatar history; it is instant and
@@ -9124,7 +9149,6 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             }
         }
 
-        var name = entry.EffectiveAvatarName;
         // An id taken from the player's own record is the avatar they wear, the same one
         // the row picture came from. A name search could return a different avatar that
         // shares the name, so it must not overrule this id.
@@ -9234,6 +9258,8 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             // uploads are exactly the records no public index can return. The account's own
             // library carries the picture, creator, platforms, dates and release status, so
             // it answers for a row about this account before any index can offer a namesake.
+            // Not the avatar this account wears now, so ask its own library - which also
+            // holds private uploads and avatars worn earlier.
             Avatar? own = null;
             try
             {
@@ -9246,31 +9272,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
 
             if (own is not null)
             {
-                entry.AvatarId = own.Id;
-                entry.AvatarIdIsAuthoritative = true;
-                if (!entry.HasAvatarImage)
-                {
-                    var ownImage = !string.IsNullOrWhiteSpace(own.ThumbnailImageUrl)
-                        ? own.ThumbnailImageUrl
-                        : own.ImageUrl;
-                    if (!string.IsNullOrWhiteSpace(ownImage))
-                    {
-                        entry.AvatarUrl = ImageUrlHelper.ToThumbnailUrl(ownImage, 256) ?? ownImage;
-                        entry.AvatarPictureSource = "Your own VRChat avatar library";
-                    }
-                }
-
-                entry.SetAvatarName(string.IsNullOrWhiteSpace(own.Name) ? name : own.Name);
-                AvatarLookupCache.Remember(own);
-                own.PictureSource = "Your own VRChat avatar library";
-                AvatarPictureDiagnostics.Record(
-                    "popup-own-library",
-                    entry.UserId,
-                    name,
-                    entry.AvatarAuthor,
-                    entry.AvatarUrl,
-                    "the signed-in account's own avatar record");
-                return own;
+                return await CompleteOwnAvatarAsync(entry, own, name);
             }
         }
 
@@ -9563,6 +9565,52 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                     fileId,
                     ImageUrlHelper.ExtractFileId(user.CurrentAvatarImageUrl),
                     StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Applies this account's own record to its activity row, stores it, and returns the card.
+    /// One place so the account record and the own library label the row identically.
+    /// </summary>
+    private async Task<Avatar> CompleteOwnAvatarAsync(ActivityEntry entry, Avatar own, string name)
+    {
+        entry.AvatarId = own.Id;
+        entry.AvatarIdIsAuthoritative = true;
+        if (!entry.HasAvatarImage)
+        {
+            var image = !string.IsNullOrWhiteSpace(own.ThumbnailImageUrl)
+                ? own.ThumbnailImageUrl
+                : own.ImageUrl;
+            if (!string.IsNullOrWhiteSpace(image))
+            {
+                entry.AvatarUrl = ImageUrlHelper.ToThumbnailUrl(image, 256) ?? image;
+                entry.AvatarPictureSource = "Your own VRChat avatar record";
+            }
+        }
+
+        entry.SetAvatarName(string.IsNullOrWhiteSpace(own.Name) ? name : own.Name);
+        AvatarLookupCache.Remember(own);
+
+        // Read the full record so the card carries platforms, dates, tags and its release
+        // status; a list row can be thinner. Cached after the first read.
+        Avatar card = own;
+        try
+        {
+            card = await _api.GetAvatarAsync(own.Id) ?? own;
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"activity own avatar record {own.Id}: {ex.Message}");
+        }
+
+        card.PictureSource = "Your own VRChat avatar record";
+        AvatarPictureDiagnostics.Record(
+            "popup-own-record",
+            entry.UserId,
+            name,
+            entry.AvatarAuthor,
+            entry.AvatarUrl,
+            "the signed-in account's own avatar record");
+        return card;
     }
 
     /// <summary>True when this activity row is about the signed-in account.</summary>

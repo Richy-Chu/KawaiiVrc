@@ -6,13 +6,13 @@ KawaiiVrc is a WPF app (`VrcCompanion/`, net8.0-windows10.0.19041.0) with its xu
     dotnet build VrcCompanion.Tests/VrcCompanion.Tests.csproj -c Release -v q --nologo
     dotnet test VrcCompanion.Tests/VrcCompanion.Tests.csproj -c Release --no-build --nologo
 
-A full run is 1160 tests and takes about 5 minutes. CI builds with SDK 8, while a
+A full run is 1162 tests and takes about 5 minutes. CI builds with SDK 8, while a
 newer SDK may be the local default: to check SDK 8 compatibility, write a `global.json` with
 `{"sdk":{"version":"8.0.427","rollForward":"latestPatch"}}`, build, then delete it.
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.173**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.174**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -128,6 +128,25 @@ file inline and never freed it.
 
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
+
+### What 1.0.174 changed
+
+- **VRChat's log spells an own upload differently from its record.** The log line says `pixal-ft_uwu` while the record
+  (and VRChat's own UI) say `pixel-ft_uwu`, and every lookup matched names exactly, so 1.0.173's own-library path
+  returned nothing and the card stayed on "Checking" forever. `ImageUrlHelper.AvatarNamesLikelyMatch` normalises
+  punctuation/case and allows a bounded edit distance (1 for names of 4-7 characters, 2 above that); `VrcApiClient`
+  uses it only inside this account's own library, where a near name cannot hand back somebody else's avatar.
+- **A self switch answers from the account record before any request.** `VrcApiClient.KnownCurrentAvatarFor` reads
+  `CurrentUser.CurrentAvatar`/`CurrentAvatarName` (already loaded, so no request), and `MainViewModel.ResolveActivityAvatarAsync`
+  asks it first for a row about this account; `CompleteOwnAvatarAsync` then applies the id/picture to the row and reads
+  the full avatar record (cached) for platforms, dates, tags and release status. `ActivityFeedViewModel.ResolveLoggedAvatarAsync`
+  uses the same fast path for the row picture, and `QueueVisibleAvatarLookups` queues a name-only **self** row (other
+  players' name-only rows stay unqueued: with no creator a search is the guess 1.0.157 removed).
+- **A card cannot stay on "Looking it up…" forever.** `ResolveActivityAvatarInBackgroundAsync` gives the lookup 8 seconds,
+  calls `Avatar.SettleRecord()` when it has not answered, and still upgrades the card if the answer arrives later.
+- **Tests: 1162.** `ASelfSwitchResolvesWhenTheLogSpellsTheAvatarDifferently` (own library, one-letter difference) and
+  `ASelfSwitchResolvesFromTheAccountRecordWithoutAnySearch` (the library is never requested) pin the new path;
+  the picture-source label is now `Your own VRChat avatar record` for both the popup and the row.
 
 ### What 1.0.173 changed
 

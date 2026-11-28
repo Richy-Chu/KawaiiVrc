@@ -1795,6 +1795,29 @@ public sealed class VrcApiClient : IDisposable
             .ToList();
         if (candidates.Count == 0)
         {
+            // VRChat's log and the record disagree on the spelling of own uploads often
+            // enough ("pixal-ft_uwu" / "pixel-ft_uwu") that an exact name cannot be the
+            // only key. This library is this account's own, so a near name is still its
+            // avatar; ambiguity is refused below rather than guessed.
+            candidates = library
+                .Where(avatar => !string.IsNullOrWhiteSpace(avatar.Id) &&
+                                 ImageUrlHelper.AvatarNamesLikelyMatch(wanted, avatar.Name))
+                .ToList();
+
+            // Two own uploads can both be near the log's spelling. The one this account is
+            // wearing is the answer; otherwise a single near match is still unambiguous.
+            var current = CurrentUser?.CurrentAvatar;
+            var worn = candidates.FirstOrDefault(avatar =>
+                !string.IsNullOrWhiteSpace(current) &&
+                string.Equals(avatar.Id, current, StringComparison.Ordinal));
+            if (worn is not null)
+            {
+                return worn;
+            }
+        }
+
+        if (candidates.Count == 0)
+        {
             return null;
         }
 
@@ -3323,6 +3346,49 @@ public sealed class VrcApiClient : IDisposable
     /// A single avatar by id. Favourites can include public avatars that are not
     /// in your library, and VRChat only returns their details from this endpoint.
     /// </summary>
+    /// <summary>
+    /// The avatar this account is wearing, when VRChat's log named it. The account record is
+    /// already loaded, so this answers with no request at all - which is what a just-made
+    /// switch needs before any search runs. VRChat's log can spell an own upload differently
+    /// from its record ("pixal-ft_uwu" for "pixel-ft_uwu"), so the names are matched
+    /// tolerantly; the creator the log named must be this account.
+    /// </summary>
+    public Avatar? KnownCurrentAvatarFor(string? name, string? author)
+    {
+        var me = CurrentUser;
+        if (me is null ||
+            string.IsNullOrWhiteSpace(me.CurrentAvatar) ||
+            string.IsNullOrWhiteSpace(name) ||
+            !ImageUrlHelper.AvatarNamesLikelyMatch(name, me.CurrentAvatarName))
+        {
+            return null;
+        }
+
+        if (!string.IsNullOrWhiteSpace(author) &&
+            !string.IsNullOrWhiteSpace(me.DisplayName) &&
+            !ImageUrlHelper.AuthorFits(me.DisplayName, author))
+        {
+            return null;
+        }
+
+        var image = ImageUrlHelper.PickAvatarThumbnailUrl(
+            null,
+            null,
+            me.CurrentAvatarThumbnailImageUrl,
+            me.CurrentAvatarImageUrl,
+            256) ?? string.Empty;
+        return new Avatar
+        {
+            Id = me.CurrentAvatar,
+            Name = string.IsNullOrWhiteSpace(me.CurrentAvatarName) ? name.Trim() : me.CurrentAvatarName,
+            AuthorId = me.Id,
+            AuthorName = me.DisplayName,
+            ImageUrl = image,
+            ThumbnailImageUrl = image,
+            ReleaseStatus = string.Empty
+        };
+    }
+
     public async Task<Avatar?> GetAvatarAsync(string avatarId, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(avatarId))

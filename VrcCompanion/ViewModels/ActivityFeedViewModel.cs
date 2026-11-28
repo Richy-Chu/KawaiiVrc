@@ -1275,9 +1275,10 @@ public sealed class ActivityFeedViewModel : ViewModelBase
             if (_accountId is not null &&
                 string.Equals(entry.UserId, _accountId, StringComparison.Ordinal))
             {
-                // This account's own private uploads never appear in a public index, and the
-                // log gives no id, so the account's own library is what names its own switch.
-                var own = await _api.FindOwnAvatarAsync(avatarName, avatarAuthor);
+                // The account record already names the avatar this account wears, so it
+                // answers without a request - the fastest way to fill a just-made switch.
+                var own = _api.KnownCurrentAvatarFor(avatarName, avatarAuthor) ??
+                          await _api.FindOwnAvatarAsync(avatarName, avatarAuthor);
                 if (own is not null)
                 {
                     entry.AvatarId = own.Id;
@@ -1285,7 +1286,7 @@ public sealed class ActivityFeedViewModel : ViewModelBase
                     if (!string.IsNullOrWhiteSpace(ownImage))
                     {
                         entry.AvatarUrl = ownImage;
-                        entry.AvatarPictureSource = "Your own VRChat avatar library";
+                        entry.AvatarPictureSource = "Your own VRChat avatar record";
                     }
 
                     entry.SetAvatarName(string.IsNullOrWhiteSpace(own.Name) ? avatarName : own.Name);
@@ -2714,6 +2715,18 @@ public sealed class ActivityFeedViewModel : ViewModelBase
                     QueueLoggedAvatarLookup(entry, entry.EffectiveAvatarName, entry.AvatarAuthor);
                 }
 
+                continue;
+            }
+
+            // This account's own switch has no id from the log, but its own record already
+            // names the avatar, so the row's picture is one local read away. Other players'
+            // name-only rows stay unqueued: with no creator a search is exactly the guess
+            // 1.0.157 stopped making.
+            if (entry.IsSelf &&
+                entry.HasAvatarName &&
+                _avatarRowLookups.Add(entry.Id + "|self"))
+            {
+                QueueLoggedAvatarLookup(entry, entry.EffectiveAvatarName, entry.AvatarAuthor);
                 continue;
             }
 
