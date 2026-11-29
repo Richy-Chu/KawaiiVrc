@@ -2944,7 +2944,9 @@ public sealed partial class MainViewModel
                     ReuploadBundleStatus = ex.StatusCode switch
                     {
                         401 => "The session expired. Sign in again and restore.",
-                        403 => $"VRChat would not create {name}: this account may not be old enough to upload avatars.",
+                        // VRChat's own words, never a guess: the same status covers a refused
+                        // storage part, a refused picture and a refused avatar record.
+                        403 => $"VRChat would not create {name} (403): {ex.Message}",
                         429 => "VRChat is throttling uploads. Restore again in a minute; the avatars already made stay.",
                         _ => $"{name} failed ({ex.StatusCode}): {ex.Message}"
                     };
@@ -3059,7 +3061,7 @@ public sealed partial class MainViewModel
             ReuploadBundleStatus = ex.StatusCode switch
             {
                 401 => "The session expired. Sign in again as the account that should get this avatar.",
-                403 => "VRChat says this account may not create an avatar. Your account may not be old enough yet.",
+                403 => $"VRChat refused this upload (403): {ex.Message}",
                 429 => "VRChat is throttling uploads. Wait a minute and try again.",
                 _ => $"Upload failed ({ex.StatusCode}): {ex.Message}"
             };

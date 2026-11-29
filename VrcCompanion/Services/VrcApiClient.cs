@@ -4261,9 +4261,9 @@ public sealed class VrcApiClient : IDisposable
         if (!response.IsSuccessStatusCode)
         {
             var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-            throw new VrcApiException(
-                (int)response.StatusCode,
-                string.IsNullOrWhiteSpace(text) ? "The upload was refused." : text);
+            // Storage refuses with S3's XML (403 SignatureDoesNotMatch, 501 Transfer-Encoding,
+            // ...), and the window must show that reason instead of a guess at the account.
+            throw CreateApiException(response.StatusCode, text);
         }
 
         return response.Headers.ETag?.Tag;
@@ -5175,7 +5175,7 @@ public sealed class VrcApiClient : IDisposable
         }
     }
 
-    private static VrcApiException CreateApiException(System.Net.HttpStatusCode statusCode, string body)
+    internal static VrcApiException CreateApiException(System.Net.HttpStatusCode statusCode, string body)
     {
         var status = (int)statusCode;
         var detail = ExtractApiMessage(body);
@@ -5185,10 +5185,10 @@ public sealed class VrcApiClient : IDisposable
             401 when !string.IsNullOrWhiteSpace(detail) && !detail.Equals("Missing Credentials", StringComparison.OrdinalIgnoreCase) => detail,
             401 => "Incorrect username, password, or 2FA code.",
             403 when !string.IsNullOrWhiteSpace(detail) => detail,
-            403 => "VRChat refused the request (403). Your account may need email verification, or the API is blocking this client.",
+            403 => "VRChat refused the request. Your account may need email verification, or the API is blocking this client.",
             429 => "VRChat's rate limit was reached. Wait a minute or two, then refresh.",
             404 => string.IsNullOrWhiteSpace(detail) ? "That VRChat item could not be found." : detail,
-            >= 500 => $"VRChat is having server trouble (HTTP {status}). Try again shortly.",
+            >= 500 when string.IsNullOrWhiteSpace(detail) => $"VRChat is having server trouble (HTTP {status}). Try again shortly.",
             _ => string.IsNullOrWhiteSpace(detail) ? $"VRChat returned HTTP {status}." : detail
         };
 
@@ -5200,6 +5200,11 @@ public sealed class VrcApiClient : IDisposable
         if (string.IsNullOrWhiteSpace(body))
         {
             return string.Empty;
+        }
+
+        if (body.TrimStart().StartsWith('<'))
+        {
+            return ExtractXmlMessage(body);
         }
 
         try
@@ -5237,6 +5242,36 @@ public sealed class VrcApiClient : IDisposable
         }
 
         return string.Empty;
+    }
+
+    /// <summary>
+    /// The reason inside a storage error: VRChat's upload links answer with S3's XML
+    /// (<c>&lt;Code&gt;</c> and <c>&lt;Message&gt;</c>), which the JSON reader cannot read. Without
+    /// this a refused part reached the window as raw markup, or as a made-up account problem.
+    /// </summary>
+    private static string ExtractXmlMessage(string body)
+    {
+        try
+        {
+            var root = System.Xml.Linq.XDocument.Parse(body).Root;
+            if (root is null)
+            {
+                return string.Empty;
+            }
+
+            var message = CleanMessage(root.Element("Message")?.Value);
+            var code = CleanMessage(root.Element("Code")?.Value);
+            if (message.Length == 0)
+            {
+                return code;
+            }
+
+            return code.Length == 0 ? message : $"{code}: {message}";
+        }
+        catch (System.Xml.XmlException)
+        {
+            return string.Empty;
+        }
     }
 
     private static string CleanMessage(string? message)
