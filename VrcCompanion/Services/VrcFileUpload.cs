@@ -5,6 +5,9 @@ namespace VrcCompanion.Services;
 /// <summary>One part of a file version in VRChat's multipart upload.</summary>
 public readonly record struct VrcFilePart(int Number, long Offset, long Length);
 
+/// <summary>One uploaded bundle on VRChat: the file to fetch it from and the build it is.</summary>
+public readonly record struct AvatarBundlePackage(string AssetUrl, string UnityVersion, string Platform);
+
 /// <summary>
 /// The shapes VRChat's file API expects. Everything here is pure so the protocol
 /// can be checked without a network: an avatar bundle is published by creating a
@@ -22,6 +25,9 @@ public static class VrcFileUpload
     /// <summary>VRChat refuses a PC bundle above 200 MB and a mobile one above 10 MB.</summary>
     public const long MaxPcBundleBytes = 200L * 1024 * 1024;
 
+    /// <summary>The upload limit for the Quest build itself; the 10 MB rule is the download size.</summary>
+    public const long MaxAndroidBundleBytes = 200L * 1024 * 1024;
+
     public const string PcPlatform = "standalonewindows";
     public const string AndroidPlatform = "android";
 
@@ -34,6 +40,16 @@ public static class VrcFileUpload
         "standalonewindows" or "standalonewindows64" or "windows" or "pc" => true,
         _ => false
     };
+
+    /// <summary>Whether a platform string names the Quest build VRChat calls android.</summary>
+    public static bool IsAndroidPlatform(string? platform) => platform?.Trim().ToLowerInvariant() switch
+    {
+        "android" or "quest" or "oculus" or "mobile" => true,
+        _ => false
+    };
+
+    /// <summary>"PC" or "Quest", the words the interface uses for a platform.</summary>
+    public static string PlatformLabel(string? platform) => IsAndroidPlatform(platform) ? "Quest" : "PC";
 
     public static string MimeTypeFor(string extension) => extension.ToLowerInvariant() switch
     {
@@ -131,6 +147,62 @@ public static class VrcFileUpload
             ["platform"] = platform,
             ["unityVersion"] = unityVersion,
             ["tags"] = Array.Empty<string>()
+        };
+
+        if (!string.IsNullOrWhiteSpace(description))
+        {
+            payload["description"] = description;
+        }
+
+        return payload;
+    }
+
+    /// <summary>
+    /// The body of <c>POST avatars</c> for an avatar that exists on more than one
+    /// platform. VRChat keeps one avatar with one bundle per platform, so a restore of
+    /// a PC + Quest avatar is a single avatar record listing both, not two avatars.
+    /// </summary>
+    public static Dictionary<string, object> CreateAvatarPayload(
+        string name,
+        string imageUrl,
+        string releaseStatus,
+        IReadOnlyList<AvatarBundlePackage> packages,
+        string? description = null)
+    {
+        if (packages.Count == 0)
+        {
+            throw new ArgumentException("An avatar needs at least one bundle.", nameof(packages));
+        }
+
+        if (packages.Count == 1)
+        {
+            var only = packages[0];
+            return CreateAvatarPayload(
+                name,
+                only.AssetUrl,
+                imageUrl,
+                releaseStatus,
+                only.Platform,
+                only.UnityVersion,
+                description);
+        }
+
+        var payload = new Dictionary<string, object>(StringComparer.Ordinal)
+        {
+            ["name"] = name,
+            ["imageUrl"] = imageUrl,
+            ["releaseStatus"] = releaseStatus,
+            ["assetVersion"] = 1,
+            ["tags"] = Array.Empty<string>(),
+            ["unityPackages"] = packages
+                .Select(package => (object)new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    ["assetUrl"] = package.AssetUrl,
+                    ["assetVersion"] = 1,
+                    ["platform"] = package.Platform,
+                    ["unityVersion"] = package.UnityVersion
+                })
+                .ToArray()
         };
 
         if (!string.IsNullOrWhiteSpace(description))

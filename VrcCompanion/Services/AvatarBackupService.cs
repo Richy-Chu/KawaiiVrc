@@ -30,7 +30,7 @@ public sealed class UploadedAvatarSnapshot
     public bool Reuploaded { get; set; }
 
     /// <summary>
-    /// The avatar's own bundle, saved beside the picture. With this on disk a restore
+    /// The avatar's own PC bundle, saved beside the picture. With this on disk a restore
     /// needs nothing else: it is what VRChat's upload creates an avatar from.
     /// </summary>
     [JsonPropertyName("bundleFile")]
@@ -45,17 +45,57 @@ public sealed class UploadedAvatarSnapshot
     [JsonPropertyName("unityVersion")]
     public string UnityVersion { get; set; } = string.Empty;
 
+    /// <summary>The Quest build of the same avatar, when it had one.</summary>
+    [JsonPropertyName("questBundleFile")]
+    public string QuestBundleFile { get; set; } = string.Empty;
+
+    [JsonPropertyName("questBundleBytes")]
+    public long QuestBundleBytes { get; set; }
+
+    [JsonPropertyName("questUnityVersion")]
+    public string QuestUnityVersion { get; set; } = string.Empty;
+
     /// <summary>The absolute path of <see cref="BundleFile"/>; filled on load, never saved.</summary>
     [JsonIgnore]
     public string BundlePath { get; set; } = string.Empty;
+
+    /// <summary>The absolute path of <see cref="QuestBundleFile"/>; filled on load, never saved.</summary>
+    [JsonIgnore]
+    public string QuestBundlePath { get; set; } = string.Empty;
 
     [JsonIgnore]
     public bool HasBundle => !string.IsNullOrWhiteSpace(BundlePath) && File.Exists(BundlePath);
 
     [JsonIgnore]
-    public string BundleText => HasBundle
-        ? $"{(string.IsNullOrWhiteSpace(BundlePlatform) ? "PC" : BundlePlatform)} bundle · {BundleBytes / (1024d * 1024d):N1} MB"
-        : "No bundle saved";
+    public bool HasQuestBundle => !string.IsNullOrWhiteSpace(QuestBundlePath) && File.Exists(QuestBundlePath);
+
+    [JsonIgnore]
+    public bool HasAnyBundle => HasBundle || HasQuestBundle;
+
+    [JsonIgnore]
+    public string BundleText
+    {
+        get
+        {
+            if (!HasAnyBundle)
+            {
+                return "No bundle saved";
+            }
+
+            var parts = new List<string>();
+            if (HasBundle)
+            {
+                parts.Add($"PC {BundleBytes / (1024d * 1024d):N1} MB");
+            }
+
+            if (HasQuestBundle)
+            {
+                parts.Add($"Quest {QuestBundleBytes / (1024d * 1024d):N1} MB");
+            }
+
+            return string.Join(" · ", parts);
+        }
+    }
 
     [JsonIgnore]
     public string Title => string.IsNullOrWhiteSpace(Name) ? Id : Name;
@@ -72,27 +112,48 @@ public sealed class UploadedAvatarBackup
     [JsonPropertyName("accountId")]
     public string AccountId { get; set; } = string.Empty;
 
+    /// <summary>The account name as it was when the backup ran, so a folder is recognisable.</summary>
+    [JsonPropertyName("accountName")]
+    public string AccountName { get; set; } = string.Empty;
+
     [JsonPropertyName("savedAt")]
     public DateTimeOffset SavedAt { get; set; }
 
     [JsonPropertyName("avatars")]
     public List<UploadedAvatarSnapshot> Avatars { get; set; } = new();
+
+    /// <summary>
+    /// Favourite avatars as they were: an id plus the name and picture. A favourite is
+    /// only an id on VRChat, so this list can be put back on any account that is signed in.
+    /// </summary>
+    [JsonPropertyName("favorites")]
+    public List<UploadedAvatarSnapshot> Favorites { get; set; } = new();
+
+    [JsonIgnore]
+    public int BundleCount => Avatars.Count(entry =>
+        !string.IsNullOrWhiteSpace(entry.BundleFile) || !string.IsNullOrWhiteSpace(entry.QuestBundleFile));
+
+    [JsonIgnore]
+    public int BothPlatformCount => Avatars.Count(entry =>
+        !string.IsNullOrWhiteSpace(entry.BundleFile) && !string.IsNullOrWhiteSpace(entry.QuestBundleFile));
+
+    [JsonIgnore]
+    public string Folder => AvatarBackupService.FolderFor(AccountId);
 }
 
 /// <summary>
-/// Keeps a local copy of the account's uploaded avatars: their name and their picture,
-/// one file each, under %LOCALAPPDATA%\VrcCompanion\avatar-backups\&lt;account&gt;.
+/// Keeps a local copy of the account's uploaded avatars: their name, their picture and
+/// their own bundles, under %LOCALAPPDATA%\VrcCompanion\avatar-backups\&lt;account&gt;.
 ///
-/// VRChat only accepts the 3D avatar from the Unity SDK, but the picture and the
-/// name can be put back through the web API. This store keeps the part a restore
-/// needs (the name and the PNG) and tracks, one avatar at a time, which ones have
-/// been put back; the checklist window uploads the PNG to an avatar the signed-in
-/// account owns.
+/// VRChat only accepts the 3D avatar from the Unity SDK, but the picture and the name
+/// can be put back through the web API; the bundle is what VRChat's file API turns into
+/// a new avatar on whichever account is signed in. Bundles are named after the avatar
+/// and the account they came from, so the folder can be read without the app.
 /// </summary>
 public static class AvatarBackupService
 {
     private const string IndexName = "index.json";
-    private const int MaxParallelDownloads = 3;
+    private const int MaxNameChars = 70;
 
     private static readonly HttpClient Http = new()
     {
@@ -114,6 +175,34 @@ public static class AvatarBackupService
         return string.IsNullOrWhiteSpace(text) ? "account" : text;
     }
 
+    /// <summary>A name that can be a file on every Windows install.</summary>
+    public static string FileNamePart(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return string.Empty;
+        }
+
+        var invalid = Path.GetInvalidFileNameChars();
+        var builder = new System.Text.StringBuilder(text.Length);
+        foreach (var ch in text.Trim())
+        {
+            builder.Append(invalid.Contains(ch) || ch is '<' or '>' or ':' or '"' or '/' or '\\' or '|' or '?' or '*'
+                ? ' '
+                : ch);
+        }
+
+        var cleaned = string.Join(' ', builder.ToString()
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        cleaned = cleaned.Trim('.', ' ');
+        if (cleaned.Length > MaxNameChars)
+        {
+            cleaned = cleaned[..MaxNameChars].Trim();
+        }
+
+        return cleaned;
+    }
+
     public static UploadedAvatarBackup? Load(string accountId)
     {
         var file = Path.Combine(FolderFor(accountId), IndexName);
@@ -128,11 +217,15 @@ public static class AvatarBackupService
             if (backup is not null)
             {
                 var folder = FolderFor(backup.AccountId);
-                foreach (var entry in backup.Avatars)
+                foreach (var entry in backup.Avatars.Concat(backup.Favorites))
                 {
-                    entry.BundlePath = string.IsNullOrWhiteSpace(entry.BundleFile)
-                        ? string.Empty
-                        : Path.Combine(folder, entry.BundleFile);
+                    entry.BundlePath = ResolveStoredPath(folder, entry.BundleFile);
+                    entry.QuestBundlePath = ResolveStoredPath(folder, entry.QuestBundleFile);
+                    if (!string.IsNullOrWhiteSpace(entry.ImageFile) &&
+                        !Path.IsPathRooted(entry.ImageFile))
+                    {
+                        entry.ImageFile = Path.Combine(folder, entry.ImageFile);
+                    }
                 }
             }
 
@@ -145,27 +238,41 @@ public static class AvatarBackupService
         }
     }
 
+    private static string ResolveStoredPath(string folder, string file)
+        => string.IsNullOrWhiteSpace(file)
+            ? string.Empty
+            : Path.IsPathRooted(file)
+                ? file
+                : Path.Combine(folder, file);
+
     /// <summary>
-    /// Saves every avatar's name and picture. Existing "reuploaded" marks are kept, so
-    /// saving again after new uploads does not reset the checklist.
+    /// Saves every avatar's name and picture. Existing "reuploaded" marks and bundles are
+    /// kept, so saving again after new uploads does not reset the checklist or throw away
+    /// gigabytes that are already on disk.
     /// </summary>
     public static async Task<UploadedAvatarBackup> SaveAsync(
         string accountId,
         IReadOnlyList<Avatar> avatars,
         Action<int, int>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string accountName = "")
     {
         var folder = FolderFor(accountId);
         Directory.CreateDirectory(folder);
 
-        var previous = Load(accountId)?.Avatars
+        var previousBackup = Load(accountId);
+        var previous = previousBackup?.Avatars
             .ToDictionary(item => item.Id, StringComparer.Ordinal)
             ?? new Dictionary<string, UploadedAvatarSnapshot>(StringComparer.Ordinal);
 
         var backup = new UploadedAvatarBackup
         {
             AccountId = accountId,
-            SavedAt = DateTimeOffset.Now
+            AccountName = string.IsNullOrWhiteSpace(accountName)
+                ? previousBackup?.AccountName ?? string.Empty
+                : accountName,
+            SavedAt = DateTimeOffset.Now,
+            Favorites = previousBackup?.Favorites ?? new List<UploadedAvatarSnapshot>()
         };
 
         var done = 0;
@@ -174,29 +281,35 @@ public static class AvatarBackupService
             cancellationToken.ThrowIfCancellationRequested();
             progress?.Invoke(done, avatars.Count);
 
+            previous.TryGetValue(avatar.Id, out var old);
             var entry = new UploadedAvatarSnapshot
             {
                 Id = avatar.Id,
                 Name = avatar.DisplayName,
                 AuthorName = avatar.AuthorName,
                 ReleaseStatus = avatar.ReleaseStatus,
-                Reuploaded = previous.TryGetValue(avatar.Id, out var old) && old.Reuploaded,
+                Reuploaded = old?.Reuploaded ?? false,
                 // A bundle already saved stays saved: re-downloading it would cost the
                 // whole file for nothing.
                 BundleFile = old?.BundleFile ?? string.Empty,
                 BundleBytes = old?.BundleBytes ?? 0,
                 BundlePlatform = old?.BundlePlatform ?? string.Empty,
-                UnityVersion = old?.UnityVersion ?? string.Empty
+                UnityVersion = old?.UnityVersion ?? string.Empty,
+                QuestBundleFile = old?.QuestBundleFile ?? string.Empty,
+                QuestBundleBytes = old?.QuestBundleBytes ?? 0,
+                QuestUnityVersion = old?.QuestUnityVersion ?? string.Empty
             };
-            entry.BundlePath = string.IsNullOrWhiteSpace(entry.BundleFile)
-                ? string.Empty
-                : Path.Combine(folder, entry.BundleFile);
+            entry.BundlePath = ResolveStoredPath(folder, entry.BundleFile);
+            entry.QuestBundlePath = ResolveStoredPath(folder, entry.QuestBundleFile);
 
             var url = string.IsNullOrWhiteSpace(avatar.DisplayImageUrl)
                 ? avatar.ThumbnailImageUrl
                 : avatar.DisplayImageUrl;
-            entry.ImageFile = await DownloadImageAsync(url, folder, avatar.Id, cancellationToken)
+            var image = await DownloadImageAsync(url, folder, avatar.Id, cancellationToken)
                 .ConfigureAwait(false);
+            entry.ImageFile = string.IsNullOrWhiteSpace(image)
+                ? old?.ImageFile ?? string.Empty
+                : image;
 
             backup.Avatars.Add(entry);
             done++;
@@ -207,20 +320,135 @@ public static class AvatarBackupService
         return backup;
     }
 
-    /// <summary>Where one avatar's bundle is kept: a name that sorts beside its picture.</summary>
-    public static string BundlePathFor(string accountId, string avatarId, string platform = "standalonewindows")
+    /// <summary>
+    /// Saves the favourite avatars (their names and pictures) beside the uploads, so a new
+    /// account can get its favourites back without exporting a JSON file first.
+    /// </summary>
+    public static async Task<int> SaveFavoritesAsync(
+        UploadedAvatarBackup backup,
+        IReadOnlyList<Avatar> favorites,
+        CancellationToken cancellationToken = default)
     {
-        var safePlatform = string.IsNullOrWhiteSpace(platform) ? "standalonewindows" : platform.Trim().ToLowerInvariant();
-        return Path.Combine(FolderFor(accountId), $"{SafeFolderName(avatarId)}-{safePlatform}.vrca");
+        var folder = FolderFor(backup.AccountId);
+        Directory.CreateDirectory(folder);
+
+        var previous = backup.Favorites
+            .Where(item => !string.IsNullOrWhiteSpace(item.Id))
+            .ToDictionary(item => item.Id, StringComparer.Ordinal);
+
+        var rows = new List<UploadedAvatarSnapshot>();
+        foreach (var avatar in favorites.Where(item => !string.IsNullOrWhiteSpace(item.Id)))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            previous.TryGetValue(avatar.Id, out var old);
+            var entry = new UploadedAvatarSnapshot
+            {
+                Id = avatar.Id,
+                Name = avatar.DisplayName,
+                AuthorName = avatar.AuthorName,
+                ReleaseStatus = avatar.ReleaseStatus
+            };
+
+            var url = string.IsNullOrWhiteSpace(avatar.DisplayImageUrl)
+                ? avatar.ThumbnailImageUrl
+                : avatar.DisplayImageUrl;
+            var image = await DownloadImageAsync(url, folder, avatar.Id, cancellationToken)
+                .ConfigureAwait(false);
+            entry.ImageFile = string.IsNullOrWhiteSpace(image)
+                ? old?.ImageFile ?? string.Empty
+                : image;
+            entry.BundlePath = string.Empty;
+            entry.QuestBundlePath = string.Empty;
+            rows.Add(entry);
+        }
+
+        backup.Favorites = rows;
+        WriteIndex(backup);
+        return rows.Count;
     }
 
-    /// <summary>Records a bundle that was just downloaded (or imported) for one avatar.</summary>
+    /// <summary>
+    /// The file one avatar's bundle is kept in: "Neko (PC) - Account.vrca". It is chosen
+    /// once and then reused, so a second backup does not leave a duplicate behind.
+    /// </summary>
+    public static string ResolveBundlePath(
+        UploadedAvatarBackup backup,
+        UploadedAvatarSnapshot entry,
+        string platform,
+        string accountName)
+    {
+        var isPc = VrcFileUpload.IsPcPlatform(platform);
+        var existing = isPc ? entry.BundlePath : entry.QuestBundlePath;
+        if (!string.IsNullOrWhiteSpace(existing))
+        {
+            return existing;
+        }
+
+        var folder = FolderFor(backup.AccountId);
+        var label = isPc ? "PC" : "Quest";
+        var stem = FileNamePart(entry.Name);
+        if (stem.Length == 0)
+        {
+            stem = FileNamePart(entry.Id);
+        }
+
+        var account = FileNamePart(accountName.Length > 0 ? accountName : backup.AccountName);
+        var baseName = account.Length == 0
+            ? $"{stem} ({label})"
+            : $"{stem} ({label}) - {account}";
+
+        var taken = backup.Avatars
+            .Where(item => !string.Equals(item.Id, entry.Id, StringComparison.Ordinal))
+            .SelectMany(item => new[] { item.BundleFile, item.QuestBundleFile })
+            .Where(file => !string.IsNullOrWhiteSpace(file))
+            .Select(file => Path.GetFileName(file))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var candidate = Path.Combine(folder, baseName + ".vrca");
+        if (taken.Contains(Path.GetFileName(candidate)))
+        {
+            // Two avatars can share a name; the short id keeps both restorable.
+            var suffix = entry.Id.Length > 10 ? entry.Id[^8..] : entry.Id;
+            candidate = Path.Combine(folder, $"{baseName} - {suffix}.vrca");
+        }
+
+        return candidate;
+    }
+
+    /// <summary>Where one avatar's bundle is kept, for callers without a loaded backup.</summary>
+    public static string BundlePathFor(
+        string accountId,
+        string avatarId,
+        string platform = VrcFileUpload.PcPlatform,
+        string avatarName = "",
+        string accountName = "")
+    {
+        var isPc = VrcFileUpload.IsPcPlatform(platform);
+        var label = isPc ? "PC" : "Quest";
+        var stem = FileNamePart(avatarName);
+        if (stem.Length == 0)
+        {
+            stem = FileNamePart(avatarId);
+        }
+
+        var account = FileNamePart(accountName);
+        var name = account.Length == 0
+            ? $"{stem} ({label})"
+            : $"{stem} ({label}) - {account}";
+        return Path.Combine(FolderFor(accountId), name + ".vrca");
+    }
+
+    /// <summary>
+    /// Records a bundle that was just downloaded (or imported) for one avatar. Passing
+    /// <paramref name="writeIndex"/> false lets a whole run write the index once.
+    /// </summary>
     public static bool SetBundle(
         UploadedAvatarBackup backup,
         string avatarId,
         string bundlePath,
         string platform,
-        string unityVersion)
+        string unityVersion,
+        bool writeIndex = true)
     {
         var entry = backup.Avatars.FirstOrDefault(item =>
             string.Equals(item.Id, avatarId, StringComparison.Ordinal));
@@ -229,12 +457,28 @@ public static class AvatarBackupService
             return false;
         }
 
-        entry.BundleFile = Path.GetFileName(bundlePath);
-        entry.BundlePath = bundlePath;
-        entry.BundleBytes = File.Exists(bundlePath) ? new FileInfo(bundlePath).Length : 0;
-        entry.BundlePlatform = platform;
-        entry.UnityVersion = unityVersion;
-        WriteIndex(backup);
+        var bytes = File.Exists(bundlePath) ? new FileInfo(bundlePath).Length : 0;
+        if (VrcFileUpload.IsPcPlatform(platform))
+        {
+            entry.BundleFile = Path.GetFileName(bundlePath);
+            entry.BundlePath = bundlePath;
+            entry.BundleBytes = bytes;
+            entry.BundlePlatform = "PC";
+            entry.UnityVersion = unityVersion;
+        }
+        else
+        {
+            entry.QuestBundleFile = Path.GetFileName(bundlePath);
+            entry.QuestBundlePath = bundlePath;
+            entry.QuestBundleBytes = bytes;
+            entry.QuestUnityVersion = unityVersion;
+        }
+
+        if (writeIndex)
+        {
+            WriteIndex(backup);
+        }
+
         return true;
     }
 
@@ -252,18 +496,71 @@ public static class AvatarBackupService
         return true;
     }
 
+    /// <summary>Writes the index after a run that touched many entries.</summary>
+    public static void Save(UploadedAvatarBackup backup) => WriteIndex(backup);
+
     private static void WriteIndex(UploadedAvatarBackup backup)
     {
+        var folder = FolderFor(backup.AccountId);
+        var entries = backup.Avatars.Concat(backup.Favorites).ToList();
+
+        // Paths are absolute in memory and relative on disk, so a backup folder can be
+        // moved or copied to another computer. The in-memory values are put back
+        // afterwards: the helper opens the pictures straight from them.
+        var original = entries
+            .Select(entry => (Entry: entry, entry.BundleFile, entry.QuestBundleFile, entry.ImageFile, entry.BundlePath, entry.QuestBundlePath))
+            .ToList();
         try
         {
-            var folder = FolderFor(backup.AccountId);
             Directory.CreateDirectory(folder);
+            foreach (var entry in entries)
+            {
+                entry.BundleFile = RelativeFile(folder, entry.BundlePath, entry.BundleFile);
+                entry.QuestBundleFile = RelativeFile(folder, entry.QuestBundlePath, entry.QuestBundleFile);
+                entry.ImageFile = RelativeFile(folder, entry.BundlePath, entry.ImageFile);
+            }
+
             var json = JsonSerializer.Serialize(backup, new JsonSerializerOptions { WriteIndented = true });
             AtomicFile.WriteAllText(Path.Combine(folder, IndexName), json);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             Debug.WriteLine($"avatar backup save: {ex.Message}");
+        }
+        finally
+        {
+            foreach (var row in original)
+            {
+                row.Entry.BundleFile = row.BundleFile;
+                row.Entry.QuestBundleFile = row.QuestBundleFile;
+                row.Entry.ImageFile = row.ImageFile;
+                row.Entry.BundlePath = row.BundlePath;
+                row.Entry.QuestBundlePath = row.QuestBundlePath;
+            }
+        }
+    }
+
+    private static string RelativeFile(string folder, string path, string fallback)
+    {
+        var value = string.IsNullOrWhiteSpace(path) ? fallback : path;
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return string.Empty;
+        }
+
+        if (!Path.IsPathRooted(value))
+        {
+            return value;
+        }
+
+        try
+        {
+            var relative = Path.GetRelativePath(folder, value);
+            return relative.StartsWith("..", StringComparison.Ordinal) ? value : relative;
+        }
+        catch (ArgumentException)
+        {
+            return value;
         }
     }
 
@@ -315,7 +612,4 @@ public static class AvatarBackupService
             return string.Empty;
         }
     }
-
-    /// <summary>Downloads stay small: sequential-ish, and the same file is never fetched twice.</summary>
-    public static int DownloadBatchSize => MaxParallelDownloads;
 }

@@ -1782,9 +1782,28 @@ public sealed class AvatarViewModel : ViewModelBase
             _pageRows = Array.Empty<Avatar>();
             _pageIndex = 0;
 
+            // A big library is six requests and VRChat throttles it. Show the list read
+            // last time first, so opening the tab is instant and a throttle has
+            // something to keep instead of an error line.
+            var accountId = _api.CurrentUser?.Id ?? string.Empty;
+            if (!_api.TryGetCachedOwnAvatars(out _) && !string.IsNullOrWhiteSpace(accountId))
+            {
+                var saved = Services.AvatarLibraryCache.Load(accountId, out var savedAt);
+                if (saved.Count > 0)
+                {
+                    PublishLibrary(saved);
+                    StatusMessage = $"Showing the avatars saved {savedAt.LocalDateTime:g}; checking VRChat for newer ones…";
+                }
+            }
+
             // Publish every page as soon as it lands instead of waiting for the
             // whole library, so large accounts fill in progressively.
             await _api.GetAllAvatarsAsync(onPartial: PublishLibrary);
+
+            if (!string.IsNullOrWhiteSpace(accountId) && _library.Count > 0)
+            {
+                Services.AvatarLibraryCache.Save(accountId, _library);
+            }
 
             HasLoaded = true;
             NotifySummaryChanged();
@@ -2048,6 +2067,9 @@ public sealed class AvatarViewModel : ViewModelBase
 
     /// <summary>The favourite rows currently built (the visible slot and page).</summary>
     public IReadOnlyList<Avatar> LoadedFavorites => _favoriteFiltered;
+
+    /// <summary>Every favourite avatar whose record is known, for a backup or a restore.</summary>
+    public IReadOnlyList<Avatar> AllFavorites => _favoriteAvatars.Values.ToList();
 
     /// <summary>Test seam: seeds the uploaded library without making an API request.</summary>
     internal void SeedLibraryForTests(IEnumerable<Avatar> avatars)

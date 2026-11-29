@@ -3950,6 +3950,10 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
         // A sign-in may belong to a different account than the previous session.
         ResetAccountScopedViewModels();
 
+        // The restore helper shows the signed-in account's own backup, so a switch
+        // has to move it too instead of leaving the previous account's list open.
+        ReloadReuploadBackup();
+
         if (RememberSession)
         {
             _api.SaveSession();
@@ -3995,6 +3999,10 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
         }
 
         ResetAccountScopedViewModels();
+
+        // The restore helper shows the signed-in account's own backup, so a switch
+        // has to move it too instead of leaving the previous account's list open.
+        ReloadReuploadBackup();
 
         if (RememberSession)
         {
@@ -10547,6 +10555,13 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
         LoadNotificationAccount(user.Id);
 
         CurrentUser = user;
+        if (!string.Equals(previousAccountId, user.Id, StringComparison.Ordinal))
+        {
+            // The restore helper is account-scoped; a fresh sign-in has to point it at
+            // this account rather than at whatever was loaded before.
+            ReloadReuploadBackup();
+        }
+
         if (selfAvatarChanged)
         {
             // A row that asked about this account before /auth/user named the new avatar

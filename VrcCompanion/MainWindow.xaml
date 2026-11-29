@@ -2963,34 +2963,23 @@
                                     <!-- The lists a reinstall loses that the data zip does not hold: friends,
                                          avatar metadata, and the uploaded avatars with their pictures. -->
                                     <TextBlock Text="Also back up" Style="{StaticResource FieldLabel}" Margin="0,14,0,0" />
-                                    <TextBlock Text="Friends and avatar lists as JSON. Uploaded avatars are saved with their picture and their own .vrca bundle, so the helper below can put them back - pictures, favourites, or the whole avatar - on whichever account is signed in."
+                                    <TextBlock Text="Uploaded avatars are saved with their picture and their own .vrca bundles - the PC build and the Quest build, when the avatar has both - so the helper below can put a whole avatar back on whichever account is signed in. Names are safe to read in the folder: “Neko (PC) - YourName.vrca”."
                                                Style="{StaticResource MutedText}"
                                                TextWrapping="Wrap"
                                                Margin="0,3,0,8" />
                                     <WrapPanel>
-                                        <Button Style="{StaticResource SecondaryButton}"
-                                                Content="Back up friends"
-                                                Command="{Binding BackupFriendsCommand}"
-                                                Margin="0,0,8,8" />
-                                        <Button Style="{StaticResource SecondaryButton}"
-                                                Content="Back up avatar lists"
-                                                Command="{Binding BackupAvatarsCommand}"
-                                                Margin="0,0,8,8" />
-                                        <Button Style="{StaticResource SecondaryButton}"
+                                        <Button Style="{StaticResource PrimaryButton}"
                                                 Content="Back up uploaded avatars"
                                                 Command="{Binding BackupUploadedAvatarsCommand}"
                                                 Margin="0,0,8,8" />
-                                        <Button Style="{StaticResource SecondaryButton}"
-                                                Content="Restore favourite avatars"
-                                                Command="{Binding RestoreFavoritesCommand}"
-                                                Margin="0,0,8,8" />
-                                        <Button Style="{StaticResource SecondaryButton}"
-                                                Content="Restore all saved avatars"
-                                                Command="{Binding RestoreAllBundlesCommand}"
-                                                Margin="0,0,8,8" />
+                                        <Button Style="{StaticResource GhostButton}"
+                                                Content="Cancel backup"
+                                                Command="{Binding CancelAvatarBackupCommand}"
+                                                Margin="0,0,8,8"
+                                                Visibility="{Binding IsAvatarBackupRunning, Converter={StaticResource BoolToVis}}" />
                                         <Button x:Name="ReuploadButton"
-                                                Style="{StaticResource PrimaryButton}"
-                                                Content="Re-upload helper…"
+                                                Style="{StaticResource SecondaryButton}"
+                                                Content="Open restore helper…"
                                                 Command="{Binding OpenReuploadHelperCommand}"
                                                 Margin="0,0,8,8" />
                                         <Button Style="{StaticResource GhostButton}"
@@ -2999,15 +2988,62 @@
                                                 Margin="0,0,8,8" />
                                     </WrapPanel>
 
+                                    <!-- A library is gigabytes: say which avatar is downloading and how far it is. -->
+                                    <StackPanel Margin="0,2,0,10"
+                                                Visibility="{Binding IsAvatarBackupRunning, Converter={StaticResource BoolToVis}}">
+                                        <ProgressBar Height="7"
+                                                     Minimum="0"
+                                                     Maximum="1"
+                                                     Value="{Binding AvatarBackupProgress, Mode=OneWay}"
+                                                     Foreground="{StaticResource AccentBrush}"
+                                                     Background="{StaticResource InputBrush}"
+                                                     BorderThickness="0" />
+                                        <TextBlock Text="{Binding AvatarBackupProgressText}"
+                                                   Style="{StaticResource MutedText}"
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,5,0,0" />
+                                    </StackPanel>
+
+                                    <WrapPanel>
+                                        <Button Style="{StaticResource SecondaryButton}"
+                                                Content="Back up friends"
+                                                Command="{Binding BackupFriendsCommand}"
+                                                Margin="0,0,8,8" />
+                                        <Button Style="{StaticResource SecondaryButton}"
+                                                Content="Restore friends from a file"
+                                                Command="{Binding RestoreFriendsCommand}"
+                                                Margin="0,0,8,8" />
+                                        <Button Style="{StaticResource SecondaryButton}"
+                                                Content="Back up avatar lists"
+                                                Command="{Binding BackupAvatarsCommand}"
+                                                Margin="0,0,8,8" />
+                                        <Button Style="{StaticResource SecondaryButton}"
+                                                Content="Back up favourite avatars"
+                                                Command="{Binding BackupFavoritesCommand}"
+                                                Margin="0,0,8,8" />
+                                        <Button Style="{StaticResource SecondaryButton}"
+                                                Content="Restore saved favourites"
+                                                Command="{Binding RestoreSavedFavoritesCommand}"
+                                                Margin="0,0,8,8" />
+                                        <Button Style="{StaticResource SecondaryButton}"
+                                                Content="Restore favourites from a file"
+                                                Command="{Binding RestoreFavoritesCommand}"
+                                                Margin="0,0,8,8" />
+                                        <Button Style="{StaticResource SecondaryButton}"
+                                                Content="Restore all saved avatars"
+                                                Command="{Binding RestoreAllBundlesCommand}"
+                                                Margin="0,0,8,8" />
+                                    </WrapPanel>
+
                                     <Popup PlacementTarget="{Binding ElementName=ReuploadButton}"
                                            Placement="Bottom"
                                            StaysOpen="True"
                                            AllowsTransparency="True"
-                                           HorizontalOffset="0"
-                                           VerticalOffset="6"
+                                           HorizontalOffset="{Binding ReuploadOffsetX, Mode=TwoWay}"
+                                           VerticalOffset="{Binding ReuploadOffsetY, Mode=TwoWay}"
                                            IsOpen="{Binding IsReuploadOpen, Mode=OneWay}">
-                                        <Border Width="540"
-                                                MaxHeight="620"
+                                        <Border Width="600"
+                                                MaxHeight="680"
                                                 Background="{StaticResource PanelBrush}"
                                                 BorderBrush="{StaticResource BorderBrush}"
                                                 BorderThickness="1"
@@ -3015,80 +3051,122 @@
                                                 Padding="18">
                                             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                                                 <StackPanel>
+                                                    <!-- A real drag handle, because this window is moved around while the reader works. -->
                                                     <Grid>
                                                         <Grid.ColumnDefinitions>
                                                             <ColumnDefinition Width="*" />
                                                             <ColumnDefinition Width="Auto" />
                                                         </Grid.ColumnDefinitions>
-                                                        <TextBlock Text="Re-upload uploaded avatars" Style="{StaticResource SectionTitle}" />
+                                                        <StackPanel Background="Transparent"
+                                                                    Cursor="SizeAll"
+                                                                    MouseLeftButtonDown="OnReuploadDragStart"
+                                                                    MouseMove="OnReuploadDragMove"
+                                                                    MouseLeftButtonUp="OnReuploadDragEnd">
+                                                            <TextBlock Text="Restore your avatars" Style="{StaticResource SectionTitle}" />
+                                                            <TextBlock Text="Drag this title to move the window"
+                                                                       Style="{StaticResource MutedText}"
+                                                                       FontSize="9.5"
+                                                                       Margin="0,1,0,0" />
+                                                        </StackPanel>
                                                         <Button Grid.Column="1"
                                                                 Style="{StaticResource GhostButton}"
                                                                 Content="Close"
                                                                 Padding="10,4"
+                                                                VerticalAlignment="Top"
                                                                 Command="{Binding CloseReuploadCommand}" />
                                                     </Grid>
                                                     <TextBlock Text="{Binding ReuploadNote}"
                                                                Style="{StaticResource MutedText}"
                                                                TextWrapping="Wrap"
-                                                               Margin="0,6,0,10" />
+                                                               Margin="0,8,0,12" />
 
-                                                    <TextBlock Text="Re-upload to" Style="{StaticResource FieldLabel}" />
-                                                    <ComboBox ItemsSource="{Binding ReuploadAccounts}"
-                                                              SelectedItem="{Binding ReuploadTarget, Mode=TwoWay}"
-                                                              DisplayMemberPath="Label"
-                                                              Margin="0,4,0,4"
-                                                              MinHeight="32" />
-                                                    <TextBlock Text="{Binding ReuploadTargetText}"
-                                                               Style="{StaticResource MutedText}"
-                                                               TextWrapping="Wrap" />
-                                                    <Button Style="{StaticResource SecondaryButton}"
-                                                            Content="Switch to this account"
-                                                            HorizontalAlignment="Left"
-                                                            Padding="11,5"
-                                                            FontSize="10.5"
-                                                            Margin="0,6,0,0"
-                                                            Command="{Binding MultiAccountViewModel.SwitchAccountCommand}"
-                                                            CommandParameter="{Binding ReuploadTarget.AccountId}"
-                                                            Visibility="{Binding ReuploadAccountMatches, Converter={StaticResource InverseBoolToVis}}" />
-                                                    <TextBlock Text="{Binding ReuploadSummaryText}"
-                                                               Style="{StaticResource MutedText}"
-                                                               TextWrapping="Wrap"
-                                                               Margin="0,4,0,12" />
-
-                                                    <Border Style="{StaticResource Card}"
-                                                            Padding="12"
-                                                            Visibility="{Binding HasReuploadItems, Converter={StaticResource BoolToVis}}">
+                                                    <!-- Step 1: which account receives the restore. -->
+                                                    <Border Style="{StaticResource Card}" Padding="12" Margin="0,0,0,10">
                                                         <StackPanel>
-                                                            <Border Background="{StaticResource InputBrush}"
-                                                                    CornerRadius="10"
-                                                                    Height="190"
-                                                                    HorizontalAlignment="Stretch">
-                                                                <Grid>
-                                                                    <TextBlock Text="No picture was saved for this one"
-                                                                               Style="{StaticResource MutedText}"
-                                                                               TextWrapping="Wrap"
-                                                                               TextAlignment="Center"
-                                                                               HorizontalAlignment="Center"
-                                                                               VerticalAlignment="Center"
-                                                                               Margin="18"
-                                                                               Visibility="{Binding CurrentReupload.HasImage, Converter={StaticResource InverseBoolToVis}}" />
-                                                                    <Image Source="{Binding CurrentReupload.ImagePath}"
-                                                                           Stretch="Uniform"
-                                                                           Margin="4" />
-                                                                </Grid>
-                                                            </Border>
-                                                            <TextBlock Text="{Binding CurrentReupload.Title}"
-                                                                       FontSize="14"
-                                                                       FontWeight="SemiBold"
+                                                            <TextBlock Text="1 · The account that gets the avatar" Style="{StaticResource FieldLabel}" />
+                                                            <TextBlock Text="Avatars are created on whoever is signed in. Choose a saved account here to see its own backup; switch to it to restore into it."
+                                                                       Style="{StaticResource MutedText}"
                                                                        TextWrapping="Wrap"
-                                                                       Margin="0,10,0,2" />
-                                                            <TextBlock Text="{Binding CurrentReupload.Subtitle}"
-                                                                       Style="{StaticResource MutedText}" />
-                                                            <TextBlock Text="{Binding CurrentReupload.StateText}"
+                                                                       Margin="0,3,0,6" />
+                                                            <ComboBox ItemsSource="{Binding ReuploadAccounts}"
+                                                                      SelectedItem="{Binding ReuploadTarget, Mode=TwoWay}"
+                                                                      DisplayMemberPath="Label"
+                                                                      Margin="0,0,0,4"
+                                                                      MinHeight="32" />
+                                                            <TextBlock Text="{Binding ReuploadTargetText}"
+                                                                       Style="{StaticResource MutedText}"
+                                                                       TextWrapping="Wrap" />
+                                                            <Button Style="{StaticResource SecondaryButton}"
+                                                                    Content="Switch to this account"
+                                                                    HorizontalAlignment="Left"
+                                                                    Padding="11,5"
+                                                                    FontSize="10.5"
+                                                                    Margin="0,6,0,0"
+                                                                    Command="{Binding MultiAccountViewModel.SwitchAccountCommand}"
+                                                                    CommandParameter="{Binding ReuploadTarget.AccountId}"
+                                                                    Visibility="{Binding ReuploadAccountMatches, Converter={StaticResource InverseBoolToVis}}" />
+                                                            <TextBlock Text="{Binding ReuploadBundleSummaryText}"
                                                                        FontSize="10.5"
                                                                        Foreground="{StaticResource AccentHoverBrush}"
-                                                                       Margin="0,3,0,0" />
+                                                                       TextWrapping="Wrap"
+                                                                       Margin="0,7,0,0" />
+                                                        </StackPanel>
+                                                    </Border>
 
+                                                    <!-- Step 2: the saved avatar. -->
+                                                    <Border Style="{StaticResource Card}"
+                                                            Padding="12"
+                                                            Margin="0,0,0,10"
+                                                            Visibility="{Binding HasReuploadItems, Converter={StaticResource BoolToVis}}">
+                                                        <StackPanel>
+                                                            <TextBlock Text="2 · Pick a saved avatar" Style="{StaticResource FieldLabel}" />
+                                                            <Grid Margin="0,8,0,0">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="*" />
+                                                                    <ColumnDefinition Width="190" />
+                                                                </Grid.ColumnDefinitions>
+                                                                <Border Background="{StaticResource InputBrush}"
+                                                                        CornerRadius="10"
+                                                                        Height="170">
+                                                                    <Grid>
+                                                                        <TextBlock Text="No picture was saved for this one"
+                                                                                   Style="{StaticResource MutedText}"
+                                                                                   TextWrapping="Wrap"
+                                                                                   TextAlignment="Center"
+                                                                                   HorizontalAlignment="Center"
+                                                                                   VerticalAlignment="Center"
+                                                                                   Margin="18"
+                                                                                   Visibility="{Binding CurrentReupload.HasImage, Converter={StaticResource InverseBoolToVis}}" />
+                                                                        <Image Source="{Binding CurrentReupload.ImagePath}"
+                                                                               Stretch="Uniform"
+                                                                               Margin="4" />
+                                                                    </Grid>
+                                                                </Border>
+                                                                <StackPanel Grid.Column="1" Margin="12,0,0,0">
+                                                                    <TextBlock Text="{Binding CurrentReupload.Title}"
+                                                                               FontSize="15"
+                                                                               FontWeight="SemiBold"
+                                                                               TextWrapping="Wrap" />
+                                                                    <TextBlock Text="{Binding CurrentReupload.Subtitle}"
+                                                                               Style="{StaticResource MutedText}"
+                                                                               TextWrapping="Wrap"
+                                                                               Margin="0,2,0,0" />
+                                                                    <TextBlock Text="{Binding CurrentReupload.StateText}"
+                                                                               FontSize="10.5"
+                                                                               Foreground="{StaticResource AccentHoverBrush}"
+                                                                               Margin="0,6,0,0" />
+                                                                    <TextBlock Text="{Binding CurrentReupload.BundleText}"
+                                                                               Style="{StaticResource MutedText}"
+                                                                               FontSize="10"
+                                                                               TextWrapping="Wrap"
+                                                                               Margin="0,8,0,0" />
+                                                                    <TextBlock Text="{Binding CurrentReupload.BundleFilesText}"
+                                                                               Style="{StaticResource MutedText}"
+                                                                               FontSize="9.5"
+                                                                               TextWrapping="Wrap"
+                                                                               Margin="0,2,0,0" />
+                                                                </StackPanel>
+                                                            </Grid>
                                                             <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
                                                                 <Button Style="{StaticResource SecondaryButton}"
                                                                         Content="Previous"
@@ -3104,118 +3182,150 @@
                                                                         Command="{Binding NextReuploadCommand}"
                                                                         Padding="12,5" />
                                                             </StackPanel>
-                                                            <WrapPanel Margin="0,8,0,0">
-                                                                <Button Style="{StaticResource SecondaryButton}"
-                                                                        Content="Copy name"
-                                                                        Command="{Binding CopyReuploadNameCommand}"
-                                                                        Margin="0,0,8,6" />
-                                                                <Button Style="{StaticResource SecondaryButton}"
-                                                                        Content="Open PNG"
-                                                                        Command="{Binding OpenReuploadImageCommand}"
-                                                                        Margin="0,0,8,6" />
-                                                                <Button Style="{StaticResource PrimaryButton}"
-                                                                        Content="Mark re-uploaded"
-                                                                        Command="{Binding MarkReuploadedCommand}"
-                                                                        Margin="0,0,8,6" />
-                                                            </WrapPanel>
-
-                                                            <!-- The real restore: the saved PNG is uploaded to an avatar the
-                                                                 signed-in account owns, the way VRCX changes an avatar image. -->
-                                                            <Border BorderBrush="{StaticResource SoftBorderBrush}"
-                                                                    BorderThickness="0,1,0,0"
-                                                                    Margin="0,12,0,0"
-                                                                    Padding="0,10,0,0">
-                                                                <StackPanel>
-                                                                    <TextBlock Text="Restore this picture onto" Style="{StaticResource FieldLabel}" />
-                                                                    <Grid>
-                                                                        <Grid.ColumnDefinitions>
-                                                                            <ColumnDefinition Width="*" />
-                                                                            <ColumnDefinition Width="Auto" />
-                                                                        </Grid.ColumnDefinitions>
-                                                                        <ComboBox ItemsSource="{Binding ReuploadTargetAvatars}"
-                                                                                  SelectedItem="{Binding ReuploadTargetAvatar, Mode=TwoWay}"
-                                                                                  DisplayMemberPath="Label"
-                                                                                  MinHeight="30" />
-                                                                        <Button Grid.Column="1"
-                                                                                Style="{StaticResource SecondaryButton}"
-                                                                                Content="Load my avatars"
-                                                                                Padding="10,5"
-                                                                                Margin="8,0,0,0"
-                                                                                Command="{Binding LoadReuploadTargetsCommand}" />
-                                                                    </Grid>
-                                                                    <CheckBox Content="Also put the saved name back"
-                                                                              Style="{StaticResource FriendlyCheckBox}"
-                                                                              IsChecked="{Binding ReuploadAlsoRename}"
-                                                                              Margin="0,8,0,0" />
-                                                                    <Button Style="{StaticResource PrimaryButton}"
-                                                                            Content="Upload picture to this avatar"
-                                                                            HorizontalAlignment="Left"
-                                                                            Padding="14,7"
-                                                                            FontSize="11.5"
-                                                                            Margin="0,9,0,0"
-                                                                            Command="{Binding ApplyAvatarUploadCommand}" />
-                                                                    <TextBlock Text="{Binding ReuploadUploadStatus}"
-                                                                               Style="{StaticResource MutedText}"
-                                                                               TextWrapping="Wrap"
-                                                                               Margin="0,6,0,0" />
-                                                                </StackPanel>
-                                                            </Border>
-
-                                                            <!-- The other half of an avatar: the bundle. VRChat's web API
-                                                                 takes a signed .vrca and creates the record, so an avatar can be
-                                                                 put on any account that is signed in - no Unity needed. -->
-                                                            <Border BorderBrush="{StaticResource SoftBorderBrush}"
-                                                                    BorderThickness="0,1,0,0"
-                                                                    Margin="0,12,0,0"
-                                                                    Padding="0,10,0,0">
-                                                                <StackPanel>
-                                                                    <TextBlock Text="Restore the 3D avatar itself" Style="{StaticResource FieldLabel}" />
-                                                                    <TextBlock Text="The bundle is uploaded to the account signed in here and becomes a new avatar with this name and picture; switch accounts first to restore onto another. A saved bundle is chosen automatically; otherwise save it below or pick a .vrca from your Unity project."
-                                                                               Style="{StaticResource MutedText}"
-                                                                               TextWrapping="Wrap"
-                                                                               Margin="0,4,0,8" />
-                                                                    <TextBlock Text="{Binding CurrentReupload.BundleText}"
-                                                                               FontSize="10.5"
-                                                                               Foreground="{StaticResource AccentHoverBrush}"
-                                                                               TextWrapping="Wrap"
-                                                                               Margin="0,2,0,6" />
-                                                                    <WrapPanel>
-                                                                        <Button Style="{StaticResource SecondaryButton}"
-                                                                                Content="Save this avatar's bundle"
-                                                                                Command="{Binding SaveCurrentBundleCommand}"
-                                                                                Margin="0,0,8,6" />
-                                                                        <Button Style="{StaticResource SecondaryButton}"
-                                                                                Content="Choose .vrca…"
-                                                                                Command="{Binding ChooseReuploadBundleCommand}"
-                                                                                Margin="0,0,8,6" />
-                                                                        <Button Style="{StaticResource PrimaryButton}"
-                                                                                Content="Upload as a new avatar"
-                                                                                Command="{Binding UploadBundleAsAvatarCommand}"
-                                                                                Margin="0,0,8,6" />
-                                                                        <Button Style="{StaticResource GhostButton}"
-                                                                                Content="Cancel upload"
-                                                                                Command="{Binding CancelBundleUploadCommand}"
-                                                                                Margin="0,0,8,6"
-                                                                                Visibility="{Binding IsBundleUploading, Converter={StaticResource BoolToVis}}" />
-                                                                    </WrapPanel>
-                                                                    <TextBlock Text="{Binding ReuploadBundleText}"
-                                                                               Style="{StaticResource MutedText}"
-                                                                               TextWrapping="Wrap"
-                                                                               Margin="0,2,0,0" />
-                                                                    <CheckBox Content="List the new avatar as public"
-                                                                              Style="{StaticResource FriendlyCheckBox}"
-                                                                              IsChecked="{Binding ReuploadBundlePublic}"
-                                                                              Margin="0,8,0,0" />
-                                                                    <TextBlock Text="{Binding ReuploadBundleStatus}"
-                                                                               Style="{StaticResource MutedText}"
-                                                                               TextWrapping="Wrap"
-                                                                               Margin="0,6,0,0" />
-                                                                </StackPanel>
-                                                            </Border>
                                                         </StackPanel>
                                                     </Border>
 
-                                                    <TextBlock Text="Nothing saved yet. Use “Back up uploaded avatars” above; that saves every name and picture into this list."
+                                                    <!-- Step 3: the restore itself. -->
+                                                    <Border Style="{StaticResource Card}"
+                                                            Padding="12"
+                                                            Margin="0,0,0,10"
+                                                            Visibility="{Binding HasReuploadItems, Converter={StaticResource BoolToVis}}">
+                                                        <StackPanel>
+                                                            <TextBlock Text="3 · Put it back" Style="{StaticResource FieldLabel}" />
+                                                            <TextBlock Text="This makes a new avatar on the account above, with the saved name, picture and 3D bundle. An avatar that had a PC and a Quest build comes back as one avatar on both platforms at once."
+                                                                       Style="{StaticResource MutedText}"
+                                                                       TextWrapping="Wrap"
+                                                                       Margin="0,3,0,8" />
+                                                            <WrapPanel>
+                                                                <Button Style="{StaticResource PrimaryButton}"
+                                                                        Content="Restore this avatar"
+                                                                        Command="{Binding UploadBundleAsAvatarCommand}"
+                                                                        Margin="0,0,8,6" />
+                                                                <Button Style="{StaticResource SecondaryButton}"
+                                                                        Content="Restore every saved avatar"
+                                                                        Command="{Binding RestoreAllBundlesCommand}"
+                                                                        Margin="0,0,8,6" />
+                                                                <Button Style="{StaticResource GhostButton}"
+                                                                        Content="Cancel"
+                                                                        Command="{Binding CancelBundleUploadCommand}"
+                                                                        Margin="0,0,8,6"
+                                                                        Visibility="{Binding IsBundleUploading, Converter={StaticResource BoolToVis}}" />
+                                                            </WrapPanel>
+                                                            <ProgressBar Height="6"
+                                                                         Margin="0,4,0,0"
+                                                                         IsIndeterminate="True"
+                                                                         Foreground="{StaticResource AccentBrush}"
+                                                                         Background="{StaticResource InputBrush}"
+                                                                         BorderThickness="0"
+                                                                         Visibility="{Binding IsBundleUploading, Converter={StaticResource BoolToVis}}" />
+                                                            <TextBlock Text="{Binding ReuploadBundleStatus}"
+                                                                       Style="{StaticResource MutedText}"
+                                                                       TextWrapping="Wrap"
+                                                                       Margin="0,6,0,0" />
+                                                        </StackPanel>
+                                                    </Border>
+
+                                                    <!-- Everything else is optional, so it is folded away until asked for. -->
+                                                    <CheckBox Style="{StaticResource FriendlyCheckBox}"
+                                                              Content="More options: picture-only restore, favourites, another .vrca file"
+                                                              IsChecked="{Binding ShowReuploadAdvanced}"
+                                                              Margin="0,0,0,8" />
+                                                    <StackPanel Visibility="{Binding ShowReuploadAdvanced, Converter={StaticResource BoolToVis}}">
+                                                        <Border Style="{StaticResource Card}" Padding="12" Margin="0,0,0,10">
+                                                            <StackPanel>
+                                                                <TextBlock Text="Put the saved picture back on an avatar you already have" Style="{StaticResource FieldLabel}" />
+                                                                <TextBlock Text="Useful when the avatar still exists on this account and only its picture or name was lost. This changes that avatar instead of making a new one."
+                                                                           Style="{StaticResource MutedText}"
+                                                                           TextWrapping="Wrap"
+                                                                           Margin="0,3,0,8" />
+                                                                <Grid>
+                                                                    <Grid.ColumnDefinitions>
+                                                                        <ColumnDefinition Width="*" />
+                                                                        <ColumnDefinition Width="Auto" />
+                                                                    </Grid.ColumnDefinitions>
+                                                                    <ComboBox ItemsSource="{Binding ReuploadTargetAvatars}"
+                                                                              SelectedItem="{Binding ReuploadTargetAvatar, Mode=TwoWay}"
+                                                                              DisplayMemberPath="Label"
+                                                                              MinHeight="30" />
+                                                                    <Button Grid.Column="1"
+                                                                            Style="{StaticResource SecondaryButton}"
+                                                                            Content="Load my avatars"
+                                                                            Padding="10,5"
+                                                                            Margin="8,0,0,0"
+                                                                            Command="{Binding LoadReuploadTargetsCommand}" />
+                                                                </Grid>
+                                                                <CheckBox Content="Also put the saved name back"
+                                                                          Style="{StaticResource FriendlyCheckBox}"
+                                                                          IsChecked="{Binding ReuploadAlsoRename}"
+                                                                          Margin="0,8,0,0" />
+                                                                <Button Style="{StaticResource SecondaryButton}"
+                                                                        Content="Upload the picture"
+                                                                        HorizontalAlignment="Left"
+                                                                        Padding="12,6"
+                                                                        Margin="0,8,0,0"
+                                                                        Command="{Binding ApplyAvatarUploadCommand}" />
+                                                                <TextBlock Text="{Binding ReuploadUploadStatus}"
+                                                                           Style="{StaticResource MutedText}"
+                                                                           TextWrapping="Wrap"
+                                                                           Margin="0,6,0,0" />
+                                                            </StackPanel>
+                                                        </Border>
+
+                                                        <Border Style="{StaticResource Card}" Padding="12" Margin="0,0,0,10">
+                                                            <StackPanel>
+                                                                <TextBlock Text="The bundle file" Style="{StaticResource FieldLabel}" />
+                                                                <TextBlock Text="A restore uses the bundle saved beside the picture. Save it here if this avatar was backed up before bundles were kept, or choose a .vrca from a Unity project."
+                                                                           Style="{StaticResource MutedText}"
+                                                                           TextWrapping="Wrap"
+                                                                           Margin="0,3,0,8" />
+                                                                <WrapPanel>
+                                                                    <Button Style="{StaticResource SecondaryButton}"
+                                                                            Content="Save this avatar's bundles"
+                                                                            Command="{Binding SaveCurrentBundleCommand}"
+                                                                            Margin="0,0,8,6" />
+                                                                    <Button Style="{StaticResource SecondaryButton}"
+                                                                            Content="Choose a .vrca…"
+                                                                            Command="{Binding ChooseReuploadBundleCommand}"
+                                                                            Margin="0,0,8,6" />
+                                                                </WrapPanel>
+                                                                <TextBlock Text="{Binding ReuploadBundleText}"
+                                                                           Style="{StaticResource MutedText}"
+                                                                           TextWrapping="Wrap"
+                                                                           Margin="0,2,0,0" />
+                                                                <CheckBox Content="List restored avatars as public"
+                                                                          Style="{StaticResource FriendlyCheckBox}"
+                                                                          IsChecked="{Binding ReuploadBundlePublic}"
+                                                                          Margin="0,8,0,0" />
+                                                            </StackPanel>
+                                                        </Border>
+
+                                                        <Border Style="{StaticResource Card}" Padding="12" Margin="0,0,0,10">
+                                                            <StackPanel>
+                                                                <TextBlock Text="Favourite avatars" Style="{StaticResource FieldLabel}" />
+                                                                <TextBlock Text="Favourites are only ids on VRChat, so a saved list can be put back on any account that is signed in."
+                                                                           Style="{StaticResource MutedText}"
+                                                                           TextWrapping="Wrap"
+                                                                           Margin="0,3,0,6" />
+                                                                <TextBlock Text="{Binding ReuploadFavoritesText}"
+                                                                           FontSize="10.5"
+                                                                           Foreground="{StaticResource AccentHoverBrush}"
+                                                                           TextWrapping="Wrap"
+                                                                           Margin="0,0,0,8" />
+                                                                <WrapPanel>
+                                                                    <Button Style="{StaticResource SecondaryButton}"
+                                                                            Content="Back up my favourites"
+                                                                            Command="{Binding BackupFavoritesCommand}"
+                                                                            Margin="0,0,8,6" />
+                                                                    <Button Style="{StaticResource SecondaryButton}"
+                                                                            Content="Restore them here"
+                                                                            Command="{Binding RestoreSavedFavoritesCommand}"
+                                                                            Margin="0,0,8,6" />
+                                                                </WrapPanel>
+                                                            </StackPanel>
+                                                        </Border>
+                                                    </StackPanel>
+
+                                                    <TextBlock Text="Nothing is saved for this account yet. Close this window and press “Back up uploaded avatars”; that saves every name, picture and bundle."
                                                                Style="{StaticResource MutedText}"
                                                                TextWrapping="Wrap"
                                                                Margin="0,4,0,0"

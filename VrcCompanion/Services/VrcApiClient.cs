@@ -1788,6 +1788,12 @@ public sealed class VrcApiClient : IDisposable
     private IReadOnlyList<Avatar>? _ownAvatars;
     private readonly SemaphoreSlim _ownAvatarsGate = new(1, 1);
 
+    /// <summary>
+    /// Drops the own-avatar list so the next read asks VRChat again. A backup needs the
+    /// whole list, and a list left half-read by a throttle must not be the one it saves.
+    /// </summary>
+    public void ForgetOwnAvatars() => _ownAvatars = null;
+
     /// <summary>The own library already read this session, for a reload that is throttled.</summary>
     public bool TryGetCachedOwnAvatars(out IReadOnlyList<Avatar> avatars)
     {
@@ -3756,7 +3762,11 @@ public sealed class VrcApiClient : IDisposable
         string name,
         string releaseStatus = "private",
         IProgress<string>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? androidBundlePath = null,
+        string unityVersion = VrcFileUpload.DefaultUnityVersion,
+        string androidUnityVersion = "",
+        string primaryPlatform = VrcFileUpload.PcPlatform)
     {
         if (string.IsNullOrWhiteSpace(name))
         {
@@ -3786,7 +3796,93 @@ public sealed class VrcApiClient : IDisposable
             name = name[..60].TrimEnd();
         }
 
-        progress?.Report("Reading the bundle…");
+        // An avatar can be Quest-only; then its single bundle is the android one.
+        var primaryIsPc = VrcFileUpload.IsPcPlatform(primaryPlatform);
+        var packages = new List<AvatarBundlePackage>
+        {
+            await UploadBundleFileAsync(
+                bundlePath,
+                name,
+                primaryIsPc ? VrcFileUpload.PcPlatform : VrcFileUpload.AndroidPlatform,
+                string.IsNullOrWhiteSpace(unityVersion) ? VrcFileUpload.DefaultUnityVersion : unityVersion,
+                primaryIsPc ? VrcFileUpload.MaxPcBundleBytes : VrcFileUpload.MaxAndroidBundleBytes,
+                progress,
+                cancellationToken).ConfigureAwait(false)
+        };
+
+        // An avatar that exists on Quest as well is one avatar record with two bundles;
+        // uploading them together is what puts it on both platforms at once.
+        if (!string.IsNullOrWhiteSpace(androidBundlePath) && File.Exists(androidBundlePath))
+        {
+            var quest = new FileInfo(androidBundlePath);
+            if (quest.Length > 0)
+            {
+                packages.Add(await UploadBundleFileAsync(
+                    androidBundlePath,
+                    name,
+                    VrcFileUpload.AndroidPlatform,
+                    string.IsNullOrWhiteSpace(androidUnityVersion) ? VrcFileUpload.DefaultUnityVersion : androidUnityVersion,
+                    VrcFileUpload.MaxAndroidBundleBytes,
+                    progress,
+                    cancellationToken).ConfigureAwait(false));
+            }
+        }
+
+        progress?.Report("Uploading the picture…");
+        var imageUrl = await UploadImageFileAsync(name, imagePath, cancellationToken).ConfigureAwait(false);
+
+        progress?.Report("Creating the avatar…");
+        var payload = VrcFileUpload.CreateAvatarPayload(name, imageUrl, releaseStatus, packages);
+        var avatarBody = await SendApiAsync(
+            HttpMethod.Post,
+            "avatars",
+            JsonContent.Create(payload),
+            cancellationToken).ConfigureAwait(false);
+
+        var avatarId = string.Empty;
+        try
+        {
+            using var document = JsonDocument.Parse(avatarBody);
+            if (document.RootElement.TryGetProperty("id", out var id))
+            {
+                avatarId = id.GetString() ?? string.Empty;
+            }
+        }
+        catch (JsonException)
+        {
+            // The avatar might exist while the response is unreadable; a caller can reload.
+        }
+
+        _ownAvatars = null;
+        if (!string.IsNullOrEmpty(avatarId))
+        {
+            _avatarCache.Remove(avatarId);
+        }
+
+        return new AvatarBundleUpload(avatarId, packages[0].AssetUrl, imageUrl);
+    }
+
+    /// <summary>
+    /// Uploads one .vrca and returns the URL VRChat serves it from, which is what an
+    /// avatar record points at. Each platform build has its own file and signature.
+    /// </summary>
+    private async Task<AvatarBundlePackage> UploadBundleFileAsync(
+        string bundlePath,
+        string name,
+        string platform,
+        string unityVersion,
+        long maxBytes,
+        IProgress<string>? progress,
+        CancellationToken cancellationToken)
+    {
+        var bundle = new FileInfo(bundlePath);
+        if (bundle.Length > maxBytes)
+        {
+            throw new InvalidOperationException(
+                $"VRChat accepts at most {maxBytes / (1024 * 1024)} MB for a {VrcFileUpload.PlatformLabel(platform)} avatar bundle; this one is {bundle.Length / (1024 * 1024)} MB.");
+        }
+
+        progress?.Report($"Reading the {VrcFileUpload.PlatformLabel(platform)} bundle…");
         string fileMd5;
         string signatureMd5;
         byte[] signature;
@@ -3798,14 +3894,14 @@ public sealed class VrcApiClient : IDisposable
             signatureMd5 = Convert.ToBase64String(MD5.HashData(signature));
         }
 
-        progress?.Report("Creating the file record…");
+        progress?.Report($"Creating the {VrcFileUpload.PlatformLabel(platform)} file record…");
         var fileId = await CreateFileRecordAsync(
-            VrcFileUpload.BundleFileName(name),
+            VrcFileUpload.BundleFileName(name, platform, unityVersion),
             VrcFileUpload.MimeTypeFor(".vrca"),
             ".vrca",
             cancellationToken).ConfigureAwait(false);
 
-        progress?.Report("Signing the bundle…");
+        progress?.Report($"Signing the {VrcFileUpload.PlatformLabel(platform)} bundle…");
         var version = await CreateFileVersionAsync(
             fileId,
             fileMd5,
@@ -3840,41 +3936,9 @@ public sealed class VrcApiClient : IDisposable
             progress: progress,
             cancellationToken: cancellationToken).ConfigureAwait(false);
 
-        progress?.Report("Waiting for VRChat to process the bundle…");
+        progress?.Report($"Waiting for VRChat to process the {VrcFileUpload.PlatformLabel(platform)} bundle…");
         var assetUrl = await GetFileUrlAsync(fileId, version.Version, cancellationToken).ConfigureAwait(false);
-
-        progress?.Report("Uploading the picture…");
-        var imageUrl = await UploadImageFileAsync(name, imagePath, cancellationToken).ConfigureAwait(false);
-
-        progress?.Report("Creating the avatar…");
-        var payload = VrcFileUpload.CreateAvatarPayload(name, assetUrl, imageUrl, releaseStatus);
-        var avatarBody = await SendApiAsync(
-            HttpMethod.Post,
-            "avatars",
-            JsonContent.Create(payload),
-            cancellationToken).ConfigureAwait(false);
-
-        var avatarId = string.Empty;
-        try
-        {
-            using var document = JsonDocument.Parse(avatarBody);
-            if (document.RootElement.TryGetProperty("id", out var id))
-            {
-                avatarId = id.GetString() ?? string.Empty;
-            }
-        }
-        catch (JsonException)
-        {
-            // The avatar might exist while the response is unreadable; a caller can reload.
-        }
-
-        _ownAvatars = null;
-        if (!string.IsNullOrEmpty(avatarId))
-        {
-            _avatarCache.Remove(avatarId);
-        }
-
-        return new AvatarBundleUpload(avatarId, assetUrl, imageUrl);
+        return new AvatarBundlePackage(assetUrl, unityVersion, platform);
     }
 
     /// <summary>
@@ -3885,7 +3949,8 @@ public sealed class VrcApiClient : IDisposable
     public async Task<long> DownloadAvatarBundleAsync(
         string assetUrl,
         string destinationPath,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IProgress<(long Done, long Total)>? bytesProgress = null)
     {
         if (!VrcFileUpload.TryParseFileUrl(assetUrl, out var fileId, out var version))
         {
@@ -3912,11 +3977,30 @@ public sealed class VrcApiClient : IDisposable
         }
 
         var partial = destinationPath + ".partial";
+        var total = response.Content.Headers.ContentLength ?? 0;
         try
         {
             await using (var file = File.Create(partial))
             {
-                await response.Content.CopyToAsync(file, cancellationToken).ConfigureAwait(false);
+                await using var source = await response.Content
+                    .ReadAsStreamAsync(cancellationToken)
+                    .ConfigureAwait(false);
+                var buffer = new byte[81920];
+                long written = 0;
+                long reported = 0;
+                int read;
+                while ((read = await source.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
+                {
+                    await file.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+                    written += read;
+                    if (written - reported >= 4L * 1024 * 1024)
+                    {
+                        reported = written;
+                        bytesProgress?.Report((written, total));
+                    }
+                }
+
+                bytesProgress?.Report((written, total));
             }
 
             var length = new FileInfo(partial).Length;

@@ -1,0 +1,223 @@
+using System.IO;
+using System.Text.Json;
+using VrcCompanion.Models;
+using VrcCompanion.Services;
+using Xunit;
+
+namespace VrcCompanion.Tests;
+
+/// <summary>
+/// A backup has to be readable without the app, keep both platform builds of one avatar,
+/// and restore an avatar that exists on PC and Quest as a single avatar on both.
+/// </summary>
+public sealed class AvatarBundleRestoreTests
+{
+    private static UploadedAvatarSnapshot Entry(string id, string name) => new()
+    {
+        Id = id,
+        Name = name
+    };
+
+    [Fact]
+    public void ABundleIsNamedAfterTheAvatarItsPlatformAndTheAccount()
+    {
+        var backup = new UploadedAvatarBackup { AccountId = "usr_naming", AccountName = "Kawaii" };
+        var entry = Entry("avtr_one", "Neko: Maid?");
+        backup.Avatars.Add(entry);
+
+        var pc = AvatarBackupService.ResolveBundlePath(backup, entry, VrcFileUpload.PcPlatform, "Kawaii");
+        var quest = AvatarBackupService.ResolveBundlePath(backup, entry, VrcFileUpload.AndroidPlatform, "Kawaii");
+
+        Assert.Equal("Neko Maid (PC) - Kawaii.vrca", Path.GetFileName(pc));
+        Assert.Equal("Neko Maid (Quest) - Kawaii.vrca", Path.GetFileName(quest));
+        Assert.Equal(AvatarBackupService.FolderFor("usr_naming"), Path.GetDirectoryName(pc));
+    }
+
+    [Fact]
+    public void TwoAvatarsWithTheSameNameDoNotOverwriteEachOther()
+    {
+        var backup = new UploadedAvatarBackup { AccountId = "usr_naming2", AccountName = "Kawaii" };
+        var first = Entry("avtr_first0001", "Neko");
+        var second = Entry("avtr_second002", "Neko");
+        backup.Avatars.Add(first);
+        backup.Avatars.Add(second);
+
+        var firstPath = AvatarBackupService.ResolveBundlePath(backup, first, VrcFileUpload.PcPlatform, "Kawaii");
+        var secondPath = AvatarBackupService.ResolveBundlePath(backup, second, VrcFileUpload.PcPlatform, "Kawaii");
+        first.BundleFile = Path.GetFileName(firstPath);
+
+        // The first claim is recorded in the index, so the second has to move aside.
+        secondPath = AvatarBackupService.ResolveBundlePath(backup, second, VrcFileUpload.PcPlatform, "Kawaii");
+
+        Assert.NotEqual(Path.GetFileName(firstPath), Path.GetFileName(secondPath));
+        Assert.EndsWith(".vrca", secondPath);
+    }
+
+    [Fact]
+    public void ABundleAlreadyChosenIsReused()
+    {
+        var backup = new UploadedAvatarBackup { AccountId = "usr_naming3" };
+        var entry = Entry("avtr_keep", "Neko");
+        entry.BundlePath = Path.Combine("C:\\somewhere", "Neko (PC).vrca");
+        backup.Avatars.Add(entry);
+
+        var path = AvatarBackupService.ResolveBundlePath(backup, entry, VrcFileUpload.PcPlatform, "Kawaii");
+        Assert.Equal(entry.BundlePath, path);
+    }
+
+    [Fact]
+    public void TheQuestBuildGoesInItsOwnSlot()
+    {
+        var backup = new UploadedAvatarBackup { AccountId = "usr_quest" };
+        var entry = Entry("avtr_quest", "Neko");
+        backup.Avatars.Add(entry);
+
+        AvatarBackupService.SetBundle(backup, entry.Id, "C:\\backups\\Neko (Quest).vrca", VrcFileUpload.AndroidPlatform, "2022.3.22f1", writeIndex: false);
+        Assert.False(string.IsNullOrWhiteSpace(entry.QuestBundleFile));
+        Assert.True(string.IsNullOrWhiteSpace(entry.BundleFile));
+
+        AvatarBackupService.SetBundle(backup, entry.Id, "C:\\backups\\Neko (PC).vrca", VrcFileUpload.PcPlatform, "2022.3.22f1", writeIndex: false);
+        Assert.Equal("Neko (PC).vrca", entry.BundleFile);
+        Assert.Equal("Neko (Quest).vrca", entry.QuestBundleFile);
+        Assert.Equal("PC", entry.BundlePlatform);
+    }
+
+    [Fact]
+    public void ABundleSurvivesTheIndexWithBothPlatforms()
+    {
+        var backup = new UploadedAvatarBackup { AccountId = "usr_json", AccountName = "Kawaii" };
+        backup.Avatars.Add(new UploadedAvatarSnapshot
+        {
+            Id = "avtr_both",
+            Name = "Neko",
+            BundleFile = "Neko (PC) - Kawaii.vrca",
+            BundleBytes = 92_000_000,
+            BundlePlatform = "PC",
+            UnityVersion = "2022.3.22f1",
+            QuestBundleFile = "Neko (Quest) - Kawaii.vrca",
+            QuestBundleBytes = 8_500_000,
+            QuestUnityVersion = "2022.3.22f1"
+        });
+
+        var json = JsonSerializer.Serialize(backup);
+        var roundTrip = JsonSerializer.Deserialize<UploadedAvatarBackup>(json)!;
+        var entry = roundTrip.Avatars.Single();
+
+        Assert.Equal("Neko (Quest) - Kawaii.vrca", entry.QuestBundleFile);
+        Assert.Equal(8_500_000, entry.QuestBundleBytes);
+        Assert.Equal("PC", entry.BundlePlatform);
+        Assert.Equal("Kawaii", roundTrip.AccountName);
+        Assert.Equal(1, roundTrip.BundleCount);
+    }
+
+    [Fact]
+    public void AnAvatarOnBothPlatformsIsOneRecordWithTwoBundles()
+    {
+        var payload = VrcFileUpload.CreateAvatarPayload(
+            "Neko",
+            "https://files/image.png",
+            "private",
+            new[]
+            {
+                new AvatarBundlePackage("https://files/pc.vrca", "2022.3.22f1", VrcFileUpload.PcPlatform),
+                new AvatarBundlePackage("https://files/quest.vrca", "2022.3.22f1", VrcFileUpload.AndroidPlatform)
+            });
+
+        var packages = Assert.IsType<object[]>(payload["unityPackages"]);
+        Assert.Equal(2, packages.Length);
+        var quest = Assert.IsType<Dictionary<string, object>>(packages[1]);
+        Assert.Equal("android", quest["platform"]);
+        Assert.Equal("https://files/quest.vrca", quest["assetUrl"]);
+        Assert.Equal("Neko", payload["name"]);
+        Assert.DoesNotContain("platform", payload.Keys);
+    }
+
+    [Fact]
+    public void AQuestOnlyAvatarKeepsTheSingleBundleShape()
+    {
+        var payload = VrcFileUpload.CreateAvatarPayload(
+            "Neko",
+            "https://files/image.png",
+            "private",
+            new[] { new AvatarBundlePackage("https://files/quest.vrca", "2022.3.22f1", VrcFileUpload.AndroidPlatform) });
+
+        Assert.Equal("android", payload["platform"]);
+        Assert.Equal("https://files/quest.vrca", payload["assetUrl"]);
+        Assert.DoesNotContain("unityPackages", payload.Keys);
+    }
+
+    [Theory]
+    [InlineData("android")]
+    [InlineData(" Quest ")]
+    [InlineData("oculus")]
+    public void TheQuestPlatformSpellingsAreRecognised(string platform)
+    {
+        Assert.True(VrcFileUpload.IsAndroidPlatform(platform));
+        Assert.False(VrcFileUpload.IsPcPlatform(platform));
+        Assert.Equal("Quest", VrcFileUpload.PlatformLabel(platform));
+    }
+
+    [Fact]
+    public async Task AFavouriteIsSavedNextToTheUploads()
+    {
+        var accountId = "usr_fav_" + Guid.NewGuid().ToString("N");
+        try
+        {
+            var backup = await AvatarBackupService.SaveAsync(
+                accountId,
+                new[] { new Avatar { Id = "avtr_upload", Name = "Uploaded" } });
+
+            var saved = await AvatarBackupService.SaveFavoritesAsync(
+                backup,
+                new[] { new Avatar { Id = "avtr_favorite", Name = "Favourite" } });
+
+            Assert.Equal(1, saved);
+            var reloaded = AvatarBackupService.Load(accountId);
+            Assert.NotNull(reloaded);
+            Assert.Equal("Favourite", reloaded!.Favorites.Single().Name);
+            Assert.Equal("avtr_favorite", reloaded.Favorites.Single().Id);
+            Assert.Equal("Uploaded", reloaded.Avatars.Single().Name);
+        }
+        finally
+        {
+            var folder = AvatarBackupService.FolderFor(accountId);
+            if (Directory.Exists(folder))
+            {
+                Directory.Delete(folder, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task BackingUpAgainKeepsTheBundlesAlreadySaved()
+    {
+        var accountId = "usr_keep_" + Guid.NewGuid().ToString("N");
+        try
+        {
+            var bundle = AvatarBackupService.FolderFor(accountId);
+            Directory.CreateDirectory(bundle);
+            var pcPath = AvatarBackupService.BundlePathFor(accountId, "avtr_kept", VrcFileUpload.PcPlatform, "Neko", "Kawaii");
+            await File.WriteAllBytesAsync(pcPath, new byte[16]);
+
+            var first = await AvatarBackupService.SaveAsync(
+                accountId,
+                new[] { new Avatar { Id = "avtr_kept", Name = "Neko" } });
+            AvatarBackupService.SetBundle(first, "avtr_kept", pcPath, VrcFileUpload.PcPlatform, "2022.3.22f1");
+
+            var second = await AvatarBackupService.SaveAsync(
+                accountId,
+                new[] { new Avatar { Id = "avtr_kept", Name = "Neko" } });
+
+            Assert.Equal("Neko (PC) - Kawaii.vrca", second.Avatars.Single().BundleFile);
+            Assert.Equal(16, second.Avatars.Single().BundleBytes);
+        }
+        finally
+        {
+            var folder = AvatarBackupService.FolderFor(accountId);
+            if (Directory.Exists(folder))
+            {
+                Directory.Delete(folder, recursive: true);
+            }
+        }
+    }
+}

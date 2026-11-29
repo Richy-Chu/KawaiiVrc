@@ -1475,6 +1475,49 @@ public partial class MainWindow : Window
         }
     }
 
+    // The restore helper is a popup so it can sit beside the window, but a popup has no
+    // title bar. These handlers turn its heading into one, so it can be moved out of the
+    // way instead of covering the list it is restoring from.
+    private Point _reuploadDragFrom;
+
+    private void OnReuploadDragStart(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not UIElement element)
+        {
+            return;
+        }
+
+        _reuploadDragFrom = e.GetPosition(this);
+        element.CaptureMouse();
+        e.Handled = true;
+    }
+
+    private void OnReuploadDragMove(object sender, MouseEventArgs e)
+    {
+        if (e.LeftButton != MouseButtonState.Pressed ||
+            sender is not UIElement element ||
+            !element.IsMouseCaptured)
+        {
+            return;
+        }
+
+        var point = e.GetPosition(this);
+        var delta = point - _reuploadDragFrom;
+        _reuploadDragFrom = point;
+        if (DataContext is ViewModels.MainViewModel viewModel)
+        {
+            viewModel.MoveReuploadBy(delta.X, delta.Y);
+        }
+    }
+
+    private void OnReuploadDragEnd(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is UIElement element)
+        {
+            element.ReleaseMouseCapture();
+        }
+    }
+
     /// <summary>The Privacy tab's password box has no binding; it pushes the code here.</summary>
     private void OnLockPinChanged(object sender, RoutedEventArgs e)
     {

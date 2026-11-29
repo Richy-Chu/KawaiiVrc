@@ -129,6 +129,52 @@ file inline and never freed it.
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
 
+### What 1.0.187 changed
+
+- **A bundle backup runs with a position, a per-avatar line and a cancel.**
+  `BackupUploadedAvatarsAsync` keeps `IsAvatarBackupRunning`, `AvatarBackupProgress`,
+  `AvatarBackupProgressText` and `CancelAvatarBackupCommand`; pictures fill the first 35 %,
+  each bundle the rest. `VrcApiClient.DownloadAvatarBundleAsync` takes an
+  `IProgress<(long Done, long Total)>` and reports every 4 MB, so the line can say how much
+  of the file is down. `CancellationToken` reaches the copy loop, so cancel stops the
+  download itself rather than between files. Bundles already on disk are skipped, so a
+  cancelled run resumes.
+- **The second account's backup no longer hangs on "Reading your uploaded avatars…".** The
+  old method caught only IO/HTTP errors; a `VrcApiException` (a 429 on an alt account) escaped
+  the async command and left the status line untouched for ever. It is caught with a plain
+  answer per status now, and the library is read through
+  `_api.TryGetCachedOwnAvatars`/`GetOwnAvatarsAsync` - both cleared by `ClearCaches()` on a
+  switch - instead of the avatar tab's possibly stale `LoadedLibrary`.
+- **Quest bundles are backed up too, and a PC + Quest avatar restores as one avatar.**
+  `UploadedAvatarSnapshot` gained `QuestBundleFile`/`QuestBundleBytes`/`QuestUnityVersion`;
+  `AvatarBackupService.SetBundle` files a bundle by platform (PC or Quest slot), and
+  `ResolveBundlePath` returns the existing path so a second run does not duplicate it.
+  `VrcFileUpload.CreateAvatarPayload(name, imageUrl, releaseStatus, packages)` emits a
+  `unityPackages` array when there are two builds (the single-build shape is unchanged), and
+  `UploadAvatarBundleAsync` uploads the second bundle and one avatar record. `primaryPlatform`
+  lets a Quest-only avatar restore as `android`.
+- **Bundles are named for a human.** `AvatarBackupService.FileNamePart` strips what Windows
+  refuses and `ResolveBundlePath` builds `Name (PC) - Account.vrca`; a name collision gets the
+  avatar id's tail instead of overwriting the other file.
+- **Favourites are saved in the same backup.** `UploadedAvatarBackup.Favorites` holds id, name
+  and picture; `SaveFavoritesAsync` fills it during a full backup and on its own. Restoring uses
+  `AddFavoriteIdsAsync`, shared with the JSON restore, so both work on any signed-in account.
+- **The uploaded-avatar list is cached on disk.** `Services/AvatarLibraryCache.cs` saves it under
+  `%LOCALAPPDATA%\VrcCompanion\avatar-library\<account>.json`; `AvatarViewModel.LoadAsync`
+  publishes that copy before the network read, so a throttled library still renders and the
+  "rate limited" line only appears when nothing has ever loaded.
+- **The helper is a draggable, three-step window.** `ReuploadOffsetX/Y` are bound to the popup's
+  offsets and `MainWindow`'s `OnReuploadDragStart/Move/End` move it from the title bar. The
+  optional parts sit behind `ShowReuploadAdvanced`. It no longer fires the whole own-avatar
+  request on open (that was another 500-avatar download), and `ReloadReuploadBackup` runs from
+  `ApplySwitchedAccount`, so a switch shows that account's own backup.
+- **Friends can be put back.** `RestoreFriendsCommand` reads a friend backup and sends a friend
+  request (1.2 s apart, stopping on 429) for everyone not already a friend - the closest VRChat
+  API comes to restoring a friend list.
+- **Tests: 1290.** `AvatarBundleRestoreTests` covers readable names, collision handling, path
+  reuse, the Quest slot, the index round trip, the two-package payload, Quest platform spellings,
+  the favourites round trip and preserving bundles across a save.
+
 ### What 1.0.186 changed
 
 - **A backup now holds the avatar's own bundle, not just its name and picture.** The tools the
