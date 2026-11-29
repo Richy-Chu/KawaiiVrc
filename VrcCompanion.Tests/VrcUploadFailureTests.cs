@@ -12,6 +12,26 @@ namespace VrcCompanion.Tests;
 public sealed class VrcUploadFailureTests
 {
     [Fact]
+    public void EveryUploadIdentifiesTheAppWithAVersionAndAContact()
+    {
+        // VRChat's edge answers 403 "please identify yourself with a properly formatted
+        // user-agent containing application name, version and contact information".
+        Assert.Matches(
+            "^KawaiiVrc/\\d+\\.\\d+\\.\\d+ \\(contact@[A-Za-z0-9.-]+\\)$",
+            VrcApiClient.ProductUserAgent);
+    }
+
+    [Fact]
+    public void TheUploadClientSendsThatUserAgent()
+    {
+        using var client = VrcApiClient.CreateUploadHttpClient();
+
+        Assert.Equal(
+            VrcApiClient.ProductUserAgent,
+            string.Join(" ", client.DefaultRequestHeaders.GetValues("User-Agent")));
+    }
+
+    [Fact]
     public void ARefusedStoragePartShowsTheStoragesOwnReason()
     {
         const string xml =

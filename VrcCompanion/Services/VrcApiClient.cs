@@ -113,8 +113,33 @@ public sealed class VrcApiClient : IDisposable
             BaseAddress = BaseUri,
             Timeout = TimeSpan.FromSeconds(30)
         };
-        _http.DefaultRequestHeaders.UserAgent.ParseAdd("VrcCompanion/1.0.0 (unofficial Windows companion)");
+        _http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", ProductUserAgent);
         _http.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+    }
+
+    /// <summary>
+    /// VRChat's edge answers 403 "please identify yourself with a properly formatted user-agent
+    /// containing application name, version and contact information" to anything that does not
+    /// send one. The upload client was created without a user agent, so every bundle and picture
+    /// was refused there - and the old 403 wording blamed the account instead. The shape is the
+    /// one the community indexes already accept: name, version, contact in parentheses.
+    /// </summary>
+    internal static readonly string ProductUserAgent = BuildProductUserAgent();
+
+    private static string BuildProductUserAgent()
+    {
+        var version = typeof(VrcApiClient).Assembly.GetName().Version is { } assemblyVersion
+            ? $"{assemblyVersion.Major}.{assemblyVersion.Minor}.{assemblyVersion.Build}"
+            : "1.0";
+        return $"KawaiiVrc/{version} (contact@vrccompanion.app)";
+    }
+
+    /// <summary>An upload client that identifies itself; the storage links check the user agent.</summary>
+    internal static HttpClient CreateUploadHttpClient()
+    {
+        var client = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+        client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", ProductUserAgent);
+        return client;
     }
 
     public VrcUser? CurrentUser { get; private set; }
@@ -2035,17 +2060,10 @@ public sealed class VrcApiClient : IDisposable
             ConnectCallback = ConnectCommunityAsync
         };
         var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
-        // Two of the indexes check the user agent and disagree about the shape:
-        // avtr.icu wants a contact beside the app name and avtrDB (api.avtrdb.com)
-        // answers 403 to the old product token even with the same contact. Measured
-        // against both, this form is accepted by each: app name, version and a
-        // contact in parentheses.
-        var version = typeof(VrcApiClient).Assembly.GetName().Version is { } assemblyVersion
-            ? $"{assemblyVersion.Major}.{assemblyVersion.Minor}.{assemblyVersion.Build}"
-            : "1.0";
-        client.DefaultRequestHeaders.TryAddWithoutValidation(
-            "User-Agent",
-            $"KawaiiVrc/{version} (contact@vrccompanion.app)");
+        // Two of the indexes check the user agent and disagree about the shape: avtr.icu
+        // wants a contact beside the app name and avtrDB (api.avtrdb.com) answers 403 to a
+        // bare product token. Measured against both, ProductUserAgent is accepted by each.
+        client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", ProductUserAgent);
         return client;
     }
 
@@ -3753,7 +3771,7 @@ public sealed class VrcApiClient : IDisposable
     // finish the version, and then create an avatar record that points at the file.
     // This is the path the VRChat SDK and the community uploaders take, so an avatar
     // can be put on any account signed in here - it needs its .vrca, not Unity.
-    private static readonly HttpClient UploadHttp = new() { Timeout = Timeout.InfiniteTimeSpan };
+    private static readonly HttpClient UploadHttp = CreateUploadHttpClient();
 
     public sealed record AvatarBundleUpload(string AvatarId, string AssetUrl, string ImageUrl);
 
