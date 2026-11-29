@@ -210,6 +210,14 @@ internal static class TestHooks
         => AttachViewModel(shell, nameof(MainViewModel.CurrentUser), user);
 
     /// <summary>Marks the shell as signed in so command guards run in tests.</summary>
+    /// <summary>
+    /// True in the xunit host. The tray icon, global hotkeys, desktop alerts and
+    /// the integration API are system-wide, so they stay off in a test run; the
+    /// logic behind them is unit-tested directly instead.
+    /// </summary>
+    public static bool IsTestProcess { get; } = AppDomain.CurrentDomain.GetAssemblies()
+        .Any(assembly => assembly.GetName().Name is "xunit.core" or "xunit.runner.utility");
+
     private static bool _skipStartupRestore;
 
     /// <summary>
@@ -218,7 +226,11 @@ internal static class TestHooks
     /// </summary>
     public static void SkipStartupRestore(bool skip = true) => _skipStartupRestore = skip;
 
+    /// <summary>Desktop integration is only for the real, single-instance launch.</summary>
+    public static bool AllowDesktopIntegration => App.IsAppShellLaunch && !IsTestProcess;
+
     public static bool ShouldSkipStartupRestore => _skipStartupRestore;
+
 
     /// <summary>Publishes a page of worlds so the Worlds tab makes no request.</summary>
     public static void SeedWorlds(MainViewModel shell, IEnumerable<VrcWorld> worlds)

@@ -31,6 +31,23 @@ public sealed class WorldItem : ViewModelBase
 
     public string FavoriteGlyph => IsFavorite ? "\uE735" : "\uE734";
 
+    private bool _isPinned;
+
+    /// <summary>Pinned to the Worlds page rail, which shows its public instances.</summary>
+    public bool IsPinned
+    {
+        get => _isPinned;
+        set
+        {
+            if (SetProperty(ref _isPinned, value))
+            {
+                OnPropertyChanged(nameof(PinGlyph));
+            }
+        }
+    }
+
+    public string PinGlyph => IsPinned ? "\uE840" : "\uE718";
+
     /// <summary>The world this account is in right now, marked in search results.</summary>
     public bool IsCurrentWorld
     {

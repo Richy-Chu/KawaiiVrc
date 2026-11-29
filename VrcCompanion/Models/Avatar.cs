@@ -366,6 +366,38 @@ public sealed class Avatar : INotifyPropertyChanged
         ? string.Join(" · ", PerformanceLabels)
         : "Not reported";
 
+    /// <summary>
+    /// The worst rating across the platform bundles, in words a reader can act on,
+    /// plus the honest note that VRChat never reports the raw counts behind it.
+    /// </summary>
+    public string PerformanceExplanation => AvatarPlatformLimits.Describe(WorstPerformanceRating());
+
+    public string PerformanceLimitsNote => HasPerformance ? AvatarPlatformLimits.LimitsNote : string.Empty;
+
+    public bool HasPerformanceExplanation => HasPerformance;
+
+    private string WorstPerformanceRating()
+    {
+        var worst = string.Empty;
+        var worstSeverity = int.MaxValue;
+        foreach (var package in UnityPackages.Where(package => !package.IsImpostor))
+        {
+            var severity = AvatarPlatformLimits.Severity(package.PerformanceRating);
+            if (severity == 0)
+            {
+                continue;
+            }
+
+            if (severity < worstSeverity)
+            {
+                worstSeverity = severity;
+                worst = package.PerformanceRating ?? string.Empty;
+            }
+        }
+
+        return worst;
+    }
+
     private static string PerformanceLabel(string? rating)
     {
         var value = rating?.Trim();

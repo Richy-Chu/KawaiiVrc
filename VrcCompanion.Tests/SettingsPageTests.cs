@@ -40,7 +40,11 @@ public class SettingsPageTests
                     .ToList();
 
                 Assert.Equal(
-                    new[] { "System", "Interface", "Social", "Browser", "Advanced" },
+                    new[]
+                    {
+                        "System", "Interface", "Social", "Browser", "Advanced",
+                        "Alerts", "Desktop", "Privacy", "Data", "Automation"
+                    },
                     headers);
             }
             finally

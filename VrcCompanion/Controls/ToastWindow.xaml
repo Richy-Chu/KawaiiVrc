@@ -1,0 +1,65 @@
+<Window x:Class="VrcCompanion.Controls.ToastWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="KawaiiVrc alert"
+        Width="348"
+        SizeToContent="Height"
+        WindowStyle="None"
+        ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        ShowActivated="False"
+        Topmost="True"
+        Background="#171329"
+        Foreground="#F7F3FF"
+        FontFamily="Segoe UI"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True">
+    <Border x:Name="Surface"
+            Background="#171329"
+            BorderBrush="#5B3D7E"
+            BorderThickness="1"
+            Padding="12,10"
+            Cursor="Hand"
+            MouseLeftButtonUp="OnSurfaceClick"
+            MouseEnter="OnSurfaceEnter"
+            MouseLeave="OnSurfaceLeave">
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="AUTO" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <Border Width="34"
+                    Height="34"
+                    CornerRadius="10"
+                    Background="#2E1A47"
+                    VerticalAlignment="Top">
+                <TextBlock x:Name="Glyph"
+                           Text="&#xE7E7;"
+                           FontFamily="Segoe MDL2 Assets"
+                           FontSize="15"
+                           Foreground="#C4B5FD"
+                           HorizontalAlignment="Center"
+                           VerticalAlignment="Center" />
+            </Border>
+            <StackPanel Grid.Column="1" Margin="10,0,0,0">
+                <TextBlock x:Name="TitleText"
+                           FontSize="12.5"
+                           FontWeight="SemiBold"
+                           Foreground="#F7F3FF"
+                           TextTrimming="CharacterEllipsis" />
+                <TextBlock x:Name="BodyText"
+                           FontSize="11"
+                           Foreground="#B4A4D6"
+                           TextWrapping="Wrap"
+                           MaxHeight="54"
+                           Margin="0,3,0,0" />
+                <TextBlock x:Name="HintText"
+                           Text="Click to open"
+                           FontSize="9.5"
+                           Foreground="#806E9C"
+                           Margin="0,5,0,0"
+                           Visibility="Collapsed" />
+            </StackPanel>
+        </Grid>
+    </Border>
+</Window>

@@ -1862,6 +1862,7 @@
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
 
+                <StackPanel>
                 <Border Style="{StaticResource Card}" Padding="16,14" Margin="0,0,0,10">
                     <Grid>
                         <Grid.ColumnDefinitions>
@@ -1921,6 +1922,77 @@
                                 Command="{Binding SearchWorldsCommand}" />
                     </Grid>
                 </Border>
+
+                <!-- Pinned worlds: public instances and who is in them, read once per visit. -->
+                <Border Style="{StaticResource Card}" Padding="14,12" Margin="0,0,0,10"
+                        Visibility="{Binding PinnedWorldsViewModel.ShowRail, Converter={StaticResource BoolToVis}}">
+                    <StackPanel>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Pinned worlds" Style="{StaticResource SectionTitle}" />
+                            <TextBlock Grid.Column="1" Text="{Binding PinnedWorldsViewModel.StatusText}" Style="{StaticResource MutedText}" VerticalAlignment="Center" />
+                        </Grid>
+                        <ItemsControl ItemsSource="{Binding PinnedWorldsViewModel.Worlds}" Margin="0,8,0,0">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <WrapPanel Orientation="Horizontal" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Width="248" Margin="0,0,8,8" CornerRadius="12" Background="{StaticResource PanelAltBrush}"
+                                            BorderBrush="{StaticResource SoftBorderBrush}" BorderThickness="1" Padding="10">
+                                        <Grid>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto" />
+                                                <RowDefinition Height="Auto" />
+                                            </Grid.RowDefinitions>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" />
+                                                </Grid.ColumnDefinitions>
+                                                <Border Width="34" Height="34" CornerRadius="9" ClipToBounds="True" Background="{StaticResource InputBrush}">
+                                                    <Grid>
+                                                        <TextBlock Text="{Binding Initial}" FontSize="12" Foreground="#B4A4D6" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                        <controls:AsyncImage SourceUrl="{Binding ThumbnailUrl}" DecodeWidth="72" CornerRadius="9" />
+                                                    </Grid>
+                                                </Border>
+                                                <StackPanel Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding Name}" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock Text="{Binding InstanceText}" FontSize="9.5" Foreground="#806E9C" />
+                                                    <TextBlock Text="{Binding FriendsText}" FontSize="9.5" Foreground="#34D399"
+                                                               TextTrimming="CharacterEllipsis"
+                                                               Visibility="{Binding HasFriends, Converter={StaticResource BoolToVis}}" />
+                                                </StackPanel>
+                                            </Grid>
+                                            <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,8,0,0">
+                                                <Button Style="{StaticResource PrimaryButton}" Content="Join" Padding="12,4" FontSize="10.5"
+                                                        Command="{Binding JoinCommand}" CommandParameter="{Binding}" />
+                                                <Button Style="{StaticResource SecondaryButton}" Content="Open" Padding="10,4" FontSize="10.5" Margin="6,0,0,0"
+                                                        Command="{Binding OpenCommand}" CommandParameter="{Binding}" />
+                                                <Button Style="{StaticResource GhostButton}" Content="Unpin" Padding="8,4" FontSize="10.5" Margin="6,0,0,0"
+                                                        Command="{Binding UnpinCommand}" CommandParameter="{Binding}" />
+                                            </StackPanel>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <Grid Margin="0,2,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox Style="{StaticResource InputBox}" Tag="Pin a world: paste wrld_… or a VRChat world link"
+                                     Text="{Binding PinWorldInput, UpdateSourceTrigger=PropertyChanged}" />
+                            <Button Grid.Column="1" Style="{StaticResource SecondaryButton}" Content="Pin world" Command="{Binding PinWorldCommand}" Margin="8,0,0,0" />
+                        </Grid>
+                    </StackPanel>
+                </Border>
+                </StackPanel>
 
                 <Border Grid.Row="1"
                         Style="{StaticResource Card}"
@@ -2532,6 +2604,271 @@
                                 </StackPanel>
                             </Border>
 
+                        </StackPanel>
+                    </ScrollViewer>
+                </TabItem>
+
+                <!-- Alerts: what the app tells you about, and where. -->
+                <TabItem Header="Alerts" Style="{StaticResource SettingsTabItem}">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0,0,8,12">
+                        <StackPanel>
+                            <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                                <StackPanel>
+                                    <TextBlock Text="Desktop alerts" Style="{StaticResource SectionTitle}" />
+                                    <TextBlock Text="A small panel in the corner of the screen, even while KawaiiVrc is in the tray or behind VRChat. Click one to open the person it is about."
+                                               Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,3,0,12" />
+                                    <CheckBox Style="{StaticResource FriendlyCheckBox}" Content="Show a desktop alert" IsChecked="{Binding AlertsToast}" />
+                                    <CheckBox Style="{StaticResource FriendlyCheckBox}" Content="Play a soft sound" IsChecked="{Binding AlertsSound}" Margin="0,8,0,0" />
+                                    <CheckBox Style="{StaticResource FriendlyCheckBox}" Content="Read the alert out loud" IsChecked="{Binding AlertsSpeech}" Margin="0,8,0,0" />
+                                    <StackPanel Margin="0,10,0,0">
+                                        <TextBlock Text="Seconds on screen" Style="{StaticResource FieldLabel}" />
+                                        <Slider Minimum="3" Maximum="20" TickFrequency="1" IsSnapToTickEnabled="True"
+                                                Value="{Binding AlertsToastSeconds}" Margin="0,4,0,0" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                                <StackPanel>
+                                    <TextBlock Text="What to tell me about" Style="{StaticResource SectionTitle}" />
+                                    <TextBlock Text="Each event is a channel of its own. Nothing is announced while Do Not Disturb is on."
+                                               Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,3,0,10" />
+                                    <CheckBox Style="{StaticResource FriendlyCheckBox}" Content="A friend comes online" IsChecked="{Binding AlertsFriendOnline}" />
+                                    <CheckBox Style="{StaticResource FriendlyCheckBox}" Content="A friend goes offline" IsChecked="{Binding AlertsFriendOffline}" Margin="0,8,0,0" />
+                                    <CheckBox Style="{StaticResource FriendlyCheckBox}" Content="A friend joins the world you are in" IsChecked="{Binding AlertsFriendJoinedWorld}" Margin="0,8,0,0" />
+                                    <CheckBox Style="{StaticResource FriendlyCheckBox}" Content="A world invite" IsChecked="{Binding AlertsInvite}" Margin="0,8,0,0" />
+                                    <CheckBox Style="{StaticResource FriendlyCheckBox}" Content="An invite request" IsChecked="{Binding AlertsInviteRequest}" Margin="0,8,0,0" />
+                                    <CheckBox Style="{StaticResource FriendlyCheckBox}" Content="A friend request" IsChecked="{Binding AlertsFriendRequest}" Margin="0,8,0,0" />
+                                    <CheckBox Style="{StaticResource FriendlyCheckBox}" Content="A group invite" IsChecked="{Binding AlertsGroupInvite}" Margin="0,8,0,0" />
+                                    <CheckBox Style="{StaticResource FriendlyCheckBox}" Content="Any other VRChat notification" IsChecked="{Binding AlertsNotification}" Margin="0,8,0,0" />
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                                <StackPanel>
+                                    <TextBlock Text="Quiet" Style="{StaticResource SectionTitle}" />
+                                    <CheckBox Style="{StaticResource FriendlyCheckBox}" Content="Do Not Disturb (toasts, sound and speech stay off)" IsChecked="{Binding AlertsDoNotDisturb}" />
+                                    <CheckBox Style="{StaticResource FriendlyCheckBox}" Content="Quiet hours" IsChecked="{Binding AlertsQuietHours}" Margin="0,8,0,0" />
+                                    <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                        <TextBlock Text="From" Style="{StaticResource MutedText}" VerticalAlignment="Center" />
+                                        <TextBox Text="{Binding AlertsQuietStart, UpdateSourceTrigger=LostFocus}" Width="64" Margin="8,0,0,0" Style="{StaticResource InputBox}" Tag="23:00" />
+                                        <TextBlock Text="to" Style="{StaticResource MutedText}" VerticalAlignment="Center" Margin="10,0" />
+                                        <TextBox Text="{Binding AlertsQuietEnd, UpdateSourceTrigger=LostFocus}" Width="64" Style="{StaticResource InputBox}" Tag="08:00" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                                <StackPanel>
+                                    <TextBlock Text="Discord webhook" Style="{StaticResource SectionTitle}" />
+                                    <TextBlock Text="Paste a Discord webhook URL and the same alerts arrive in that channel. The webhook is called on its own connection, never in front of a VRChat request."
+                                               Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,3,0,10" />
+                                    <TextBox Text="{Binding AlertsWebhookUrl, UpdateSourceTrigger=LostFocus}" Style="{StaticResource InputBox}" Tag="https://discord.com/api/webhooks/…" />
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
+                </TabItem>
+
+                <!-- Desktop: tray, startup, shortcuts, panic. -->
+                <TabItem Header="Desktop" Style="{StaticResource SettingsTabItem}">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0,0,8,12">
+                        <StackPanel>
+                            <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                                <StackPanel>
+                                    <TextBlock Text="Tray and startup" Style="{StaticResource SectionTitle}" />
+                                    <CheckBox Style="{StaticResource FriendlyCheckBox}" Content="Show the tray icon" IsChecked="{Binding TrayIconEnabled}" Margin="0,8,0,0" />
+                                    <CheckBox Style="{StaticResource FriendlyCheckBox}" Content="Closing the window keeps KawaiiVrc in the tray" IsChecked="{Binding CloseToTray}" Margin="0,8,0,0" />
+                                    <CheckBox Style="{StaticResource FriendlyCheckBox}" Content="Start KawaiiVrc with Windows" IsChecked="{Binding StartWithWindows}" Margin="0,8,0,0" />
+                                    <CheckBox Style="{StaticResource FriendlyCheckBox}" Content="Start in the tray" IsChecked="{Binding StartMinimized}" Margin="0,8,0,0" />
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                                <StackPanel>
+                                    <TextBlock Text="Sidebar" Style="{StaticResource SectionTitle}" />
+                                    <TextBlock Text="A narrow always-on-top window with everyone online, so you can keep an eye on friends without the whole app."
+                                               Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,3,0,10" />
+                                    <CheckBox Style="{StaticResource FriendlyCheckBox}" Content="Keep the sidebar above other windows" IsChecked="{Binding CompactAlwaysOnTop}" />
+                                    <Button Style="{StaticResource PrimaryButton}" Content="Toggle sidebar" Command="{Binding ToggleCompactCommand}" HorizontalAlignment="Left" Margin="0,10,0,0" />
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                                <StackPanel>
+                                    <TextBlock Text="Shortcuts" Style="{StaticResource SectionTitle}" />
+                                    <TextBlock Text="System-wide shortcuts. Write them like Ctrl+Shift+P. A shortcut another app holds is reported instead of silently failing."
+                                               Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,3,0,10" />
+                                    <CheckBox Style="{StaticResource FriendlyCheckBox}" Content="Enable global shortcuts" IsChecked="{Binding HotkeysEnabled}" Margin="0,0,0,10" />
+                                    <Grid Margin="0,0,0,8">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="120" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                        <TextBlock Text="Panic" Style="{StaticResource MutedText}" VerticalAlignment="Center" />
+                                        <TextBox Grid.Column="1" Text="{Binding HotkeyPanic, UpdateSourceTrigger=LostFocus}" Style="{StaticResource InputBox}" />
+                                    </Grid>
+                                    <Grid Margin="0,0,0,8">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="120" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                        <TextBlock Text="Show / hide" Style="{StaticResource MutedText}" VerticalAlignment="Center" />
+                                        <TextBox Grid.Column="1" Text="{Binding HotkeyToggleWindow, UpdateSourceTrigger=LostFocus}" Style="{StaticResource InputBox}" />
+                                    </Grid>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="120" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                        <TextBlock Text="Lock" Style="{StaticResource MutedText}" VerticalAlignment="Center" />
+                                        <TextBox Grid.Column="1" Text="{Binding HotkeyLock, UpdateSourceTrigger=LostFocus}" Style="{StaticResource InputBox}" />
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                                <StackPanel>
+                                    <TextBlock Text="Panic" Style="{StaticResource SectionTitle}" />
+                                    <TextBlock Text="One shortcut that makes the app quiet. It never deletes anything."
+                                               Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,3,0,10" />
+                                    <CheckBox Style="{StaticResource FriendlyCheckBox}" Content="Stop the chatbox" IsChecked="{Binding PanicStopChatbox}" />
+                                    <CheckBox Style="{StaticResource FriendlyCheckBox}" Content="Set my status to Offline" IsChecked="{Binding PanicStatusOffline}" Margin="0,8,0,0" />
+                                    <CheckBox Style="{StaticResource FriendlyCheckBox}" Content="Close VRChat" IsChecked="{Binding PanicCloseGame}" Margin="0,8,0,0" />
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
+                </TabItem>
+
+                <!-- Privacy: the interface lock. -->
+                <TabItem Header="Privacy" Style="{StaticResource SettingsTabItem}">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0,0,8,12">
+                        <StackPanel>
+                            <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                                <StackPanel>
+                                    <TextBlock Text="Interface lock" Style="{StaticResource SectionTitle}" />
+                                    <TextBlock Text="A code that covers the window. The app keeps running behind it, so alerts and the realtime socket carry on. The code is stored as a hash, never as text."
+                                               Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,3,0,12" />
+                                    <PasswordBox x:Name="LockPinBox" Height="34" Padding="8,0" PasswordChanged="OnLockPinChanged" />
+                                    <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                                        <Button Style="{StaticResource PrimaryButton}" Content="Set code" Command="{Binding SetLockPinCommand}" />
+                                        <Button Style="{StaticResource SecondaryButton}" Content="Remove code" Command="{Binding ClearLockPinCommand}" Margin="8,0,0,0" />
+                                        <Button Style="{StaticResource SecondaryButton}" Content="Lock now" Command="{Binding LockNowCommand}" Margin="8,0,0,0" />
+                                    </StackPanel>
+                                    <TextBlock Text="A code has to be at least four characters." Style="{StaticResource MutedText}" Margin="0,8,0,0" />
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                                <StackPanel>
+                                    <TextBlock Text="Lock itself when idle" Style="{StaticResource SectionTitle}" />
+                                    <TextBlock Text="Minutes without keyboard or mouse input before the window locks. 0 turns it off."
+                                               Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,3,0,10" />
+                                    <TextBox Text="{Binding LockAfterMinutes, UpdateSourceTrigger=LostFocus}" Width="80" HorizontalAlignment="Left" Style="{StaticResource InputBox}" />
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
+                </TabItem>
+
+                <!-- Data: backups, exports, the local integration API. -->
+                <TabItem Header="Data" Style="{StaticResource SettingsTabItem}">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0,0,8,12">
+                        <StackPanel>
+                            <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                                <StackPanel>
+                                    <TextBlock Text="Backups" Style="{StaticResource SectionTitle}" />
+                                    <TextBlock Text="One zip holds your settings, the Activity feed, friend notes and the instance history database. The database is copied with SQLite's own online backup, so a running app still produces a consistent file."
+                                               Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,3,0,10" />
+                                    <CheckBox Style="{StaticResource FriendlyCheckBox}" Content="Back up once a day when KawaiiVrc starts" IsChecked="{Binding BackupOnStart}" />
+                                    <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                                        <Button Style="{StaticResource PrimaryButton}" Content="Back up now" Command="{Binding BackupNowCommand}" />
+                                        <Button Style="{StaticResource SecondaryButton}" Content="Restore…" Command="{Binding RestoreBackupCommand}" Margin="8,0,0,0" />
+                                        <Button Style="{StaticResource SecondaryButton}" Content="Open folder" Command="{Binding OpenBackupFolderCommand}" Margin="8,0,0,0" />
+                                    </StackPanel>
+                                    <TextBlock Text="{Binding BackupStatusText}" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,8,0,0" />
+                                    <TextBlock Text="A restore is staged and applied on the next start, before anything opens those files."
+                                               Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,6,0,0" />
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                                <StackPanel>
+                                    <TextBlock Text="Export" Style="{StaticResource SectionTitle}" />
+                                    <TextBlock Text="Your sessions as a CSV: when you were in a world, for how long, and how many people were there."
+                                               Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,3,0,10" />
+                                    <Button Style="{StaticResource SecondaryButton}" Content="Export sessions as CSV" Command="{Binding ExportSessionsCommand}" HorizontalAlignment="Left" />
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                                <StackPanel>
+                                    <TextBlock Text="Integration API" Style="{StaticResource SectionTitle}" />
+                                    <TextBlock Text="A read-only HTTP feed on 127.0.0.1 for streamer overlays and other local tools: /state, /friends and /events. Nothing is written and nothing leaves this machine."
+                                               Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,3,0,10" />
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                        <TextBlock Text="Port" Style="{StaticResource MutedText}" VerticalAlignment="Center" />
+                                        <TextBox Text="{Binding IntegrationApiPort, UpdateSourceTrigger=LostFocus}" Width="80" Margin="10,0,0,0" Style="{StaticResource InputBox}" />
+                                    </StackPanel>
+                                    <TextBox Text="{Binding IntegrationApiToken, UpdateSourceTrigger=LostFocus}" Style="{StaticResource InputBox}" Tag="Optional token (leave empty for local tools)" />
+                                    <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                                        <Button Style="{StaticResource PrimaryButton}" Content="Start / stop" Command="{Binding ToggleIntegrationApiCommand}" />
+                                        <Button Style="{StaticResource SecondaryButton}" Content="Copy /state URL" Command="{Binding CopyIntegrationUrlCommand}" Margin="8,0,0,0" />
+                                    </StackPanel>
+                                    <TextBlock Text="{Binding IntegrationStatusText}" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,8,0,0" />
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
+                </TabItem>
+
+                <!-- Automation: status rules. -->
+                <TabItem Header="Automation" Style="{StaticResource SettingsTabItem}">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0,0,8,12">
+                        <StackPanel>
+                            <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                                <StackPanel>
+                                    <TextBlock Text="Status rules" Style="{StaticResource SectionTitle}" />
+                                    <TextBlock Text="Rules run in order and the first match wins. A rule only changes your status while you are in a world, and the status you had before the first rule took over can be restored when no rule matches."
+                                               Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,3,0,10" />
+                                    <CheckBox Style="{StaticResource FriendlyCheckBox}" Content="Run my status rules" IsChecked="{Binding StatusRulesEnabled}" />
+                                    <CheckBox Style="{StaticResource FriendlyCheckBox}" Content="Put my previous status back when no rule matches" IsChecked="{Binding StatusRestorePrevious}" Margin="0,8,0,0" />
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                                <StackPanel>
+                                    <TextBlock Text="New rule" Style="{StaticResource SectionTitle}" />
+                                    <Grid Margin="0,10,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <ComboBox ItemsSource="{Binding StatusRuleConditions}" SelectedItem="{Binding NewRuleWhen, Mode=TwoWay}" Margin="0,0,8,0" />
+                                        <ComboBox Grid.Column="1" ItemsSource="{Binding StatusRuleStatuses}" SelectedItem="{Binding NewRuleStatus, Mode=TwoWay}" />
+                                        <Button Grid.Column="2" Style="{StaticResource PrimaryButton}" Content="Add" Command="{Binding AddStatusRuleCommand}" Margin="8,0,0,0" />
+                                    </Grid>
+                                    <TextBlock Text="A rule that starts with the words 'with friends' also reads the number below."
+                                               Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,8,0,0" />
+                                    <TextBox Text="{Binding NewRuleFriends, UpdateSourceTrigger=LostFocus}" Width="70" HorizontalAlignment="Left" Margin="0,6,0,0" Style="{StaticResource InputBox}" />
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource Card}" Margin="0,0,0,16" Visibility="{Binding HasStatusRules, Converter={StaticResource BoolToVis}}">
+                                <StackPanel>
+                                    <TextBlock Text="Your rules" Style="{StaticResource SectionTitle}" />
+                                    <ItemsControl ItemsSource="{Binding StatusRules}" Margin="0,8,0,0">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Grid Margin="0,3,0,0">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <CheckBox IsChecked="{Binding Enabled, Mode=TwoWay}" VerticalAlignment="Center" />
+                                                    <StackPanel Grid.Column="1" Margin="8,0,0,0">
+                                                        <TextBlock Text="{Binding Name}" FontSize="11.5" FontWeight="SemiBold" />
+                                                        <TextBlock Text="{Binding Summary}" FontSize="10" Foreground="{StaticResource MutedBrush}" />
+                                                    </StackPanel>
+                                                    <Button Grid.Column="2" Style="{StaticResource GhostButton}" Content="Remove"
+                                                            Command="{Binding DataContext.RemoveStatusRuleCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                            CommandParameter="{Binding}" />
+                                                </Grid>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </StackPanel>
+                            </Border>
                         </StackPanel>
                     </ScrollViewer>
                 </TabItem>
@@ -6340,6 +6677,161 @@
             </ScrollViewer>
         </DataTemplate>
 
+        <!-- Social: what the local instance history adds up to. Read-only. -->
+        <DataTemplate x:Key="SocialTemplate">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="26,2,14,0">
+                <StackPanel Margin="0,0,12,20">
+                    <Border Style="{StaticResource Card}" Margin="0,0,0,14">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <TextBlock Text="Social" Style="{StaticResource SectionTitle}" />
+                                <TextBlock Text="{Binding SocialViewModel.StatusText}" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="Days" Style="{StaticResource MutedText}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                <TextBox Text="{Binding SocialRangeDays, UpdateSourceTrigger=LostFocus}" Width="56" Style="{StaticResource InputBox}" />
+                                <Button Style="{StaticResource SecondaryButton}" Content="Refresh" Command="{Binding RefreshSocialCommand}" Margin="10,0,0,0" />
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
+                    <Border Style="{StaticResource Card}" Margin="0,0,0,14">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <TextBlock Text="Time in VRChat" Style="{StaticResource FieldLabel}" />
+                                <TextBlock Text="{Binding SocialViewModel.TotalTimeText}" FontSize="26" FontWeight="Bold" Foreground="{StaticResource TextBrush}" Margin="0,4,0,0" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="1">
+                                <TextBlock Text="Sessions" Style="{StaticResource FieldLabel}" />
+                                <TextBlock Text="{Binding SocialViewModel.SessionText}" FontSize="26" FontWeight="Bold" Foreground="{StaticResource TextBrush}" Margin="0,4,0,0" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="Worlds" Style="{StaticResource FieldLabel}" />
+                                <TextBlock Text="{Binding SocialViewModel.WorldText}" FontSize="26" FontWeight="Bold" Foreground="{StaticResource TextBrush}" Margin="0,4,0,0" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="3">
+                                <TextBlock Text="People" Style="{StaticResource FieldLabel}" />
+                                <TextBlock Text="{Binding SocialViewModel.PeopleText}" FontSize="26" FontWeight="Bold" Foreground="{StaticResource TextBrush}" Margin="0,4,0,0" />
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
+                    <Border Style="{StaticResource Card}" Margin="0,0,0,14">
+                        <StackPanel>
+                            <TextBlock Text="This week" Style="{StaticResource SectionTitle}" />
+                            <ItemsControl ItemsSource="{Binding SocialViewModel.Days}" Margin="0,12,0,0">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <UniformGrid Rows="1" />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel HorizontalAlignment="Center">
+                                            <TextBlock Text="{Binding TimeText}" FontSize="9.5" Foreground="{StaticResource MutedBrush}" HorizontalAlignment="Center" Margin="0,0,0,4" />
+                                            <Rectangle Width="22" Height="{Binding BarHeight}" RadiusX="4" RadiusY="4" Fill="{StaticResource AccentBrush}" VerticalAlignment="Bottom" />
+                                            <TextBlock Text="{Binding Label}" FontSize="10" Foreground="#806E9C" HorizontalAlignment="Center" Margin="0,5,0,0" />
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Border>
+
+                    <Grid Margin="0,0,0,14">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="12" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="Who you play with" Style="{StaticResource SectionTitle}" />
+                                <TextBlock Text="By hours in the same instance. Click a name to open their profile."
+                                           Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,3,0,10" />
+                                <ItemsControl ItemsSource="{Binding SocialViewModel.People}" Visibility="{Binding SocialViewModel.HasPeople, Converter={StaticResource BoolToVis}}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Button Cursor="Hand" Background="Transparent" BorderThickness="0"
+                                                    HorizontalContentAlignment="Stretch" Padding="0" Margin="0,0,0,4"
+                                                    ToolTip="{Binding Name}"
+                                                    Command="{Binding DataContext.OpenSocialPersonCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                    CommandParameter="{Binding}">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <Border Width="28" Height="28" CornerRadius="8" Background="#1E1738" ClipToBounds="True">
+                                                        <Grid>
+                                                            <TextBlock Text="{Binding Initial}" FontSize="10.5" Foreground="#B4A4D6" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                            <controls:AsyncImage SourceUrl="{Binding AvatarUrl}" DecodeWidth="64" CornerRadius="8" />
+                                                        </Grid>
+                                                    </Border>
+                                                    <StackPanel Grid.Column="1" Margin="8,0,8,0" VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding Name}" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                                        <Rectangle Width="{Binding BarWidth}" Height="4" RadiusX="2" RadiusY="2" Fill="{StaticResource AccentBrush}" HorizontalAlignment="Left" Margin="0,3,0,0" />
+                                                    </StackPanel>
+                                                    <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding TimeText}" FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Right" />
+                                                        <TextBlock Text="{Binding SessionsText}" FontSize="9.5" Foreground="#806E9C" HorizontalAlignment="Right" />
+                                                    </StackPanel>
+                                                </Grid>
+                                            </Button>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </Border>
+                        <Border Grid.Column="2" Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="Worlds you keep going back to" Style="{StaticResource SectionTitle}" />
+                                <TextBlock Text="By time spent. Click a world to open it."
+                                           Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,3,0,10" />
+                                <ItemsControl ItemsSource="{Binding SocialViewModel.Worlds}" Visibility="{Binding SocialViewModel.HasWorlds, Converter={StaticResource BoolToVis}}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Button Cursor="Hand" Background="Transparent" BorderThickness="0"
+                                                    HorizontalContentAlignment="Stretch" Padding="0" Margin="0,0,0,4"
+                                                    ToolTip="{Binding Name}"
+                                                    Command="{Binding DataContext.OpenSocialWorldCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                    CommandParameter="{Binding WorldId}">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <Border Width="28" Height="28" CornerRadius="8" Background="#1E1738" ClipToBounds="True">
+                                                        <controls:AsyncImage SourceUrl="{Binding ThumbnailUrl}" DecodeWidth="64" CornerRadius="8" />
+                                                    </Border>
+                                                    <StackPanel Grid.Column="1" Margin="8,0,8,0" VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding Name}" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                                        <Rectangle Width="{Binding BarWidth}" Height="4" RadiusX="2" RadiusY="2" Fill="{StaticResource PinkBrush}" HorizontalAlignment="Left" Margin="0,3,0,0" />
+                                                    </StackPanel>
+                                                    <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding TimeText}" FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Right" />
+                                                        <TextBlock Text="{Binding VisitsText}" FontSize="9.5" Foreground="#806E9C" HorizontalAlignment="Right" />
+                                                    </StackPanel>
+                                                </Grid>
+                                            </Button>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+
+                    <TextBlock Text="Everything here is computed from your own local logs. Nothing is sent anywhere."
+                               Style="{StaticResource MutedText}" TextWrapping="Wrap" />
+                </StackPanel>
+            </ScrollViewer>
+        </DataTemplate>
+
         <DataTemplate x:Key="ContinuityTemplate">
             <controls:ContinuityView DataContext="{Binding ContinuityViewModel}" />
         </DataTemplate>
@@ -6367,6 +6859,21 @@
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"
                                 VerticalAlignment="Center">
+                        <Button Content="★ Favourites"
+                                Style="{StaticResource SecondaryButton}"
+                                Command="{Binding MediaViewModel.ToggleFavoritesFilterCommand}"
+                                ToolTip="Show only starred pictures"
+                                Padding="12,6" FontSize="11" />
+                        <Button Content="Export stars"
+                                Style="{StaticResource SecondaryButton}"
+                                Command="{Binding MediaViewModel.ExportFavoritesCommand}"
+                                ToolTip="Copy every starred picture into one zip"
+                                Padding="12,6" FontSize="11" Margin="8,0,0,0" />
+                        <Button Content="Send to Discord"
+                                Style="{StaticResource SecondaryButton}"
+                                Command="{Binding SendMediaToDiscordCommand}"
+                                ToolTip="Send the picture open in the viewer to the Discord webhook"
+                                Padding="12,6" FontSize="11" Margin="8,0,0,8" />
                         <Button Content="Previous"
                                 Style="{StaticResource SecondaryButton}"
                                 Command="{Binding MediaViewModel.PreviousPageCommand}"
@@ -12010,6 +12517,18 @@
                                                    MaxWidth="330" />
                                     </Border>
                                 </WrapPanel>
+
+                                <TextBlock Text="{Binding AvatarViewModel.SelectedAvatar.PerformanceExplanation}"
+                                           Style="{StaticResource MutedText}"
+                                           TextWrapping="Wrap"
+                                           Margin="0,2,0,0"
+                                           Visibility="{Binding AvatarViewModel.SelectedAvatar.HasPerformanceExplanation, Converter={StaticResource BoolToVis}}" />
+                                <TextBlock Text="{Binding AvatarViewModel.SelectedAvatar.PerformanceLimitsNote}"
+                                           FontSize="9.5"
+                                           Foreground="#806E9C"
+                                           TextWrapping="Wrap"
+                                           Margin="0,4,0,0"
+                                           Visibility="{Binding AvatarViewModel.SelectedAvatar.HasPerformanceExplanation, Converter={StaticResource BoolToVis}}" />
 
                                 <TextBlock Text="{Binding AvatarViewModel.SelectedAvatar.VisibilityText}"
                                            FontSize="10.5"

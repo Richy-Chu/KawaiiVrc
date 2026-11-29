@@ -15,7 +15,7 @@ using VrcCompanion.Services;
 
 namespace VrcCompanion.ViewModels;
 
-public sealed class MainViewModel : ViewModelBase, IDisposable
+public sealed partial class MainViewModel : ViewModelBase, IDisposable
 {
     private readonly VrcApiClient _api;
     private readonly ImageLoader _images;
@@ -397,6 +397,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         {
             new("profile", "Profile", "\uE77B"),
             _activityNav,
+            new("social", "Social", "\uE9D9"),
             _friendsNav,
             new("continuity", "Continuity", "\uE81C"),
             new("context", "Context", "\uE8A7"),
@@ -438,6 +439,10 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         MediaViewModel.PhotoWorldLookup = Vrcx0PhotoCache.Lookup;
         UpdateViewModel = new UpdateViewModel();
         RequestStats = new RequestStatsViewModel();
+        // The desktop half (tray, alerts, lock, social, backups, integration API)
+        // lives in MainViewModel.Desktop.cs; it reads the state built above.
+        InitializeDesktopCommands();
+        InitializeDesktopFeatures();
         ChatboxViewModel = chatboxViewModel ?? new ChatboxViewModel();
         CreatorResourcesViewModel = new CreatorResourcesViewModel();
         BraveBrowserViewModel = new BraveBrowserViewModel();
@@ -981,6 +986,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             // Log polling is only useful while the popup is on screen.
             InstanceViewModel?.SetActive(value.Key == "instance");
             RequestStats.SetActive(value.Key == "settings");
+            OnSectionShown(value.Key);
 
             // The Worlds tab follows joins and leaves without a search while it is shown.
             if (value.Key == "worlds")
@@ -1138,6 +1144,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         "chatbox" => "KawaiiChatbox · send and rotate VRChat chatbox messages over OSC.",
         "media" => "Your in-game pictures, grouped by world and month.",
         "accounts" => "Switch between multiple VRChat accounts.",
+        "social" => "Hours played, the people you play with most, and the worlds you keep going back to - from your own logs.",
         _ => "Your account, status, and trust level at a glance."
     };
 
@@ -10214,11 +10221,16 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             updated,
             ReferenceEquals(previousUser, updated) ? null : previousUser);
         UpdatePresenceSets(userId, updated);
+        // Captured before the row takes the new record: the announcement needs
+        // to know whether this was a real transition.
+        var wasOnlineBefore = friend.IsOnline;
+        var locationBefore = friend.Location;
         friend.Update(updated);
         friend.ApplyPresenceSets(
             _onlineFriendIds.Contains(userId),
             _activeFriendIds.Contains(userId));
         RefreshFriendsView();
+        AnnounceFriendPresence(friend, wasOnlineBefore, locationBefore);
         SelectedFriendDetail?.UpdateFriend(friend);
         if (updated.Bio is null)
         {
@@ -11268,6 +11280,8 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             }
         }
 
+        AnnounceNewNotifications(desired.Where(item => !existingById.ContainsKey(item.Id)).ToList());
+
         // VRChat's notification feed can stop returning an invite or request
         // after it is read. Keep those rows so the destination and actions stay
         // available. Friend requests stay until this app accepts them.
@@ -11820,6 +11834,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         _activityPollTimer?.Stop();
         _bioPollTimer?.Stop();
         _instanceHistoryRecorder?.Stop();
+        ShutdownDesktopFeatures();
         _realtime.EventReceived -= OnRealtimeEvent;
         _realtime.StatusChanged -= OnRealtimeStatusChanged;
         _realtime.Dispose();

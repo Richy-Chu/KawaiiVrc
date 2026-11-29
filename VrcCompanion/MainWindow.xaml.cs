@@ -67,6 +67,10 @@ public partial class MainWindow : Window
     /// </summary>
     private static int MaxCachedSectionViews => AppPerformance.LiteMode ? 1 : 2;
     private bool _isClosed;
+    private TrayIcon? _trayIcon;
+    private GlobalHotkey? _hotkeys;
+    private Controls.LockWindow? _lockWindow;
+    private bool _reallyClosing;
 
     public MainWindow()
         : this(new MainViewModel(), initializeOnLoad: true)
@@ -84,6 +88,21 @@ public partial class MainWindow : Window
         _viewModel.ChatboxViewModel.PropertyChanged += OnChatboxPropertyChanged;
         ApplyKawaiiTheme();
         ShowSelectedSection();
+
+        // A test that builds a window must not register anything system-wide.
+        if (TestHooks.AllowDesktopIntegration)
+        {
+            InitializeDesktopShell();
+            _viewModel.ToggleMainWindowRequested += ToggleWindowFromTray;
+            _viewModel.HideMainWindowRequested += HideToTray;
+            _viewModel.LockStateChanged += ApplyLockState;
+            _viewModel.HotkeysChanged += ApplyHotkeys;
+            _viewModel.TrayIconChanged += ApplyTrayIconSetting;
+            if (_viewModel.TrayIconEnabled)
+            {
+                EnsureTrayIcon();
+            }
+        }
 
         _refreshTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
@@ -1272,6 +1291,7 @@ public partial class MainWindow : Window
             "discord" => "DiscordBrowserTemplate",
             "activity" => "ActivityTemplate",
             "continuity" => "ContinuityTemplate",
+            "social" => "SocialTemplate",
             "context" => "ContextTemplate",
             "accounts" => "AccountsTemplate",
             "media" => "MediaTemplate",
@@ -1448,8 +1468,32 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>The Privacy tab's password box has no binding; it pushes the code here.</summary>
+    private void OnLockPinChanged(object sender, RoutedEventArgs e)
+    {
+        if (sender is PasswordBox box)
+        {
+            _viewModel.PinDraft = box.Password;
+        }
+
+        _viewModel.SetLockPinCommand.RaiseCanExecuteChanged();
+    }
+
     private void OnWindowClosed(object? sender, EventArgs e)
     {
+        _trayIcon?.Dispose();
+        _trayIcon = null;
+        _hotkeys?.Dispose();
+        _hotkeys = null;
+        try
+        {
+            _lockWindow?.Close();
+        }
+        catch (InvalidOperationException)
+        {
+            // Already closed.
+        }
+        _lockWindow = null;
         AppPerformance.Changed -= OnPerformanceChanged;
         _isClosed = true;
         _refreshTimer.Stop();
@@ -1460,6 +1504,15 @@ public partial class MainWindow : Window
 
     private void OnClosing(object? sender, CancelEventArgs e)
     {
+        if (!_reallyClosing && _viewModel.CloseToTray && _viewModel.TrayIconEnabled && _trayIcon is not null)
+        {
+            // The close button parks the app, it does not end it: alerts and the
+            // realtime socket keep running until the tray's Exit item.
+            e.Cancel = true;
+            HideToTray();
+            return;
+        }
+
         LifecycleLog.Write($"main window closing shutdownMode={Application.Current?.ShutdownMode}");
         _refreshTimer.Stop();
         _backgroundTrimTimer.Stop();

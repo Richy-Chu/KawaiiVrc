@@ -31,6 +31,13 @@ public partial class App : Application
     internal static SingleInstance? LaunchGate { get; set; }
 
     /// <summary>
+    /// True only for the launch that owns the shell. The tray icon, global hotkeys
+    /// and desktop alerts are created only then, so a test that builds a window
+    /// never registers a system-wide shortcut or a notification-area icon.
+    /// </summary>
+    internal static bool IsAppShellLaunch { get; private set; }
+
+    /// <summary>
     /// The one window a launch builds. A test replaces this to prove that a launch which handed
     /// off never asks for one: the shipped factory is the only place the shell is made, so a
     /// launch that does not call it builds no window and no view model.
@@ -103,6 +110,22 @@ public partial class App : Application
 
         // App.xaml names no StartupUri: a launch that handed off must not have a window built for
         // it at all, so the one window is made here, after the claim is settled.
+        IsAppShellLaunch = true;
+        // A restore staged by the Data tab is applied before any store opens a
+        // file it replaces. Nothing is copied while a database connection is open.
+        try
+        {
+            var restored = DataBackupService.ApplyPendingRestore(UserDataPaths.Directory);
+            if (restored > 0)
+            {
+                LifecycleLog.Write($"restore: {restored} file(s) applied");
+            }
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+        {
+            LifecycleLog.Write($"restore failed: {ex.Message}");
+        }
+
         var shell = CreateShell();
         MainWindow = shell;
         shell.Show();

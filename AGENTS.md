@@ -6,13 +6,13 @@ KawaiiVrc is a WPF app (`VrcCompanion/`, net8.0-windows10.0.19041.0) with its xu
     dotnet build VrcCompanion.Tests/VrcCompanion.Tests.csproj -c Release -v q --nologo
     dotnet test VrcCompanion.Tests/VrcCompanion.Tests.csproj -c Release --no-build --nologo
 
-A full run is 1191 tests and takes about 5 minutes. CI builds with SDK 8, while a
+A full run is 1227 tests and takes about 5 minutes. CI builds with SDK 8, while a
 newer SDK may be the local default: to check SDK 8 compatibility, write a `global.json` with
 `{"sdk":{"version":"8.0.427","rollForward":"latestPatch"}}`, build, then delete it.
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.180**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.181**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -128,6 +128,69 @@ file inline and never freed it.
 
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
+
+### What 1.0.181 changed
+
+- **The desktop features are real windows, not extra layers in `MainWindow.xaml`.** The toast overlay
+  (`Controls/ToastWindow`), the lock cover (`Controls/LockWindow`) and the narrow sidebar
+  (`Controls/CompactWindow`) are separate WPF windows, so the 14,000-line root grid is untouched and
+  a bug in one cannot re-lay-out the shell. `MainViewModel` became `partial`: every new member lives in
+  `ViewModels/MainViewModel.Desktop.cs`, and the shell only gained small call sites (`InitializeDesktopCommands`,
+  `InitializeDesktopFeatures`, `OnSectionShown`, the two announce hooks, `ShutdownDesktopFeatures`).
+- **A: tray, close-to-tray, start with Windows.** `Services/TrayIcon` is a hand-rolled `Shell_NotifyIcon`
+  on a message-only `HwndSource` (no `UseWindowsForms`, no new package). `StartupRegistration` writes the
+  HKCU `Run` value; the Desktop settings tab has the four switches and a start-in-tray option.
+- **B: alerts with filters, not a blanket popup.** `NotificationPolicy` decides per event kind
+  (friend online/offline/joined your world, invite, invite request, friend request, group invite, other
+  notification), honours Do Not Disturb and quiet hours across midnight. `Announce` dedupes the same
+  person+kind for 45 s, then feeds `ToastPresenter` (window + `SystemSounds`), `SpeechService`
+  (late-bound SAPI, no package) and `DiscordWebhook` (its own `HttpClient` and queue, never behind the
+  VRChat request gate).
+- **C: global hotkeys and panic.** `GlobalHotkey` wraps `RegisterHotKey` on the main window handle and
+  parses gestures written like `Ctrl+Shift+P` (`TryParse`); a combination another app holds is reported
+  instead of failing silently. Panic stops the chatbox, sets Offline and/or closes the game - it never
+  deletes anything.
+- **D: interface lock.** `PinLock` stores only a PBKDF2 hash (`v1$iterations$salt$hash`), `LockWindow`
+  covers every screen and swallows Esc/Alt+F4 until the code is right, and the 15 s desktop tick locks
+  after `LockAfterMinutes` of `AfkSensor` idle time. The app keeps running behind the cover, so realtime
+  and alerts carry on.
+- **E: the Social page.** `SocialSummary` turns the local instance history into totals, top people, top
+  worlds and the last seven days; `SocialViewModel` builds it with `Task.Run` from the same provider the
+  Media page uses, at most once a minute and only while the section is visible (`OnSectionShown`).
+  Rows open the person's profile or the world through the existing commands.
+- **F: backup, restore, export.** `DataBackupService` zips `settings.json`, the activity feed, friend
+  notes/avatars and `instance-history.db`; the database is copied with SQLite's `BackupDatabase`, so a
+  running app still produces a consistent file. A restore is staged (`restore-staging` + `restore.pending`)
+  and applied in `App.RunStartup` before any store opens a file it replaces; nothing is extracted outside
+  the data folder. Sessions export as quoted CSV.
+- **G: media favourites.** `MediaLibraryViewModel` keeps a starred set persisted in settings, a star on each
+  card (`Themes/MediaTemplates.xaml`), a favourites-only filter, an export of every starred file to one zip,
+  and sending the open picture to the Discord webhook.
+- **H: pinned worlds.** `PinnedWorldsViewModel` holds the rail on the Worlds page. The shell does the
+  reading (`GetWorldInstancesAsync` once per pinned world per refresh) and matches friend presence from
+  what is already loaded - the rail never starts a request of its own. A world is pinned by pasting a
+  `wrld_…` id or link.
+- **I: local integration API.** `IntegrationApi` is a loopback `TcpListener` (no URLACL, no admin) serving
+  read-only `/health`, `/state`, `/friends`, `/instance` and `/events` (a ring of 200), with an optional
+  token. It only answers from the snapshot the shell hands it, so it cannot cause a request.
+- **J: the sidebar window.** `CompactWindow` lists the online friends, opens their profiles and offers
+  Lock, Panic and alerts without the full window; always-on-top is a setting.
+- **K: status rules.** `StatusAutomation.Decide` runs ordered rules (alone, with-friends, in-world, schedule)
+  in the desktop tick while in a world, and `StatusRestorePrevious` puts back the status from before the
+  first rule took over.
+- **L: avatar limits are explained, not invented.** VRChat's API reports only its performance rank, so
+  `AvatarPlatformLimits` explains the worst rank across the platform bundles and names the platforms;
+  `Avatar.PerformanceExplanation`/`PerformanceLimitsNote` draw it in the avatar details panel. No polycount
+  numbers are made up.
+- **Nothing system-wide runs in a test.** `TestHooks.AllowDesktopIntegration` is false in the xunit host and
+  outside the app shell, so a test run registers no tray icon, no shortcut, no toast window and no socket;
+  the policy logic is unit-tested directly. No new poll is faster than 15 s, the only new work on the UI
+  thread is the already-existing tick, and `DropShadowEffect` still appears nowhere.
+- **Tests: 1227.** `DesktopFeaturesTests` adds the quiet-hours/DND/channel rules, PIN hash round trip and
+  malformed hashes, the four rule conditions plus status normalisation, social totals/ranking/range,
+  backup round trip through a real SQLite file, the zip-slip case, CSV quoting, the integration API's
+  health/state/token/events/404/405 answers, hotkey parsing, the rank sentences, the pinned rail, and
+  media favourites toggle/export.
 
 ### What 1.0.180 changed
 

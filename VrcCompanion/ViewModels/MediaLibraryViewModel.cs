@@ -85,6 +85,14 @@ public sealed class MediaLibraryViewModel : ViewModelBase
             () => SelectedMedia is not null);
         PreviousPageCommand = new RelayCommand(PreviousPage, () => HasPreviousPage);
         NextPageCommand = new RelayCommand(NextPage, () => HasNextPage);
+        ToggleFavoritesFilterCommand = new RelayCommand(
+            () => FavoritesOnly = !FavoritesOnly);
+        ToggleFavoriteCommand = new RelayCommand<MediaItem>(
+            item => ToggleFavorite(item),
+            item => item is not null);
+        ExportFavoritesCommand = new RelayCommand(
+            () => ExportFavoritesRequested?.Invoke(Favorites.ToList()),
+            () => Favorites.Count > 0);
         ToggleWorldFilterCommand = new RelayCommand<MediaFilterOption>(ToggleWorldFilter, option => option is not null);
         TogglePersonFilterCommand = new RelayCommand<MediaFilterOption>(TogglePersonFilter, option => option is not null);
         ClearFiltersCommand = new RelayCommand(ClearFilters, () => HasActiveFilter);
@@ -145,6 +153,87 @@ public sealed class MediaLibraryViewModel : ViewModelBase
     public RelayCommand PreviousPageCommand { get; }
 
     public RelayCommand NextPageCommand { get; }
+
+    /// <summary>Every picture marked with a star, by full path.</summary>
+    public HashSet<string> Favorites { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public RelayCommand<MediaItem> ToggleFavoriteCommand { get; }
+
+    public RelayCommand ToggleFavoritesFilterCommand { get; }
+
+    public RelayCommand ExportFavoritesCommand { get; }
+
+    /// <summary>Raised after the star set changes, so the shell can save it.</summary>
+    public event Action? FavoritesChanged;
+
+    /// <summary>The shell turns this list into a zip; the view model owns no file work.</summary>
+    public event Action<IReadOnlyList<string>>? ExportFavoritesRequested;
+
+    private bool _favoritesOnly;
+
+    /// <summary>Shows only starred pictures. The flag is a view, never a deletion.</summary>
+    public bool FavoritesOnly
+    {
+        get => _favoritesOnly;
+        set
+        {
+            if (!SetProperty(ref _favoritesOnly, value))
+            {
+                return;
+            }
+
+            OnPropertyChanged(nameof(HasFavoritesFilter));
+            ApplyFilters(resetPage: true);
+        }
+    }
+
+    public bool HasFavoritesFilter => _favoritesOnly;
+
+    public int FavoriteCount => Favorites.Count;
+
+    public void SetFavorites(IEnumerable<string> paths)
+    {
+        Favorites.Clear();
+        foreach (var path in paths)
+        {
+            if (!string.IsNullOrWhiteSpace(path))
+            {
+                Favorites.Add(path);
+            }
+        }
+
+        OnPropertyChanged(nameof(FavoriteCount));
+        ExportFavoritesCommand.RaiseCanExecuteChanged();
+        RebuildPage();
+    }
+
+    public bool IsFavorite(MediaItem? item)
+        => item is not null && Favorites.Contains(item.Path);
+
+    private void ToggleFavorite(MediaItem? item)
+    {
+        if (item is null)
+        {
+            return;
+        }
+
+        if (!Favorites.Remove(item.Path))
+        {
+            Favorites.Add(item.Path);
+        }
+
+        OnPropertyChanged(nameof(FavoriteCount));
+        ExportFavoritesCommand.RaiseCanExecuteChanged();
+        FavoritesChanged?.Invoke();
+
+        if (_favoritesOnly)
+        {
+            ApplyFilters();
+            return;
+        }
+
+        RebuildPage();
+    }
 
     public RelayCommand<MediaFilterOption> ToggleWorldFilterCommand { get; }
 
@@ -1095,6 +1184,11 @@ public sealed class MediaLibraryViewModel : ViewModelBase
             items = items.Where(item => MatchesSearch(item, term));
         }
 
+        if (_favoritesOnly)
+        {
+            items = items.Where(item => Favorites.Contains(item.Path));
+        }
+
         Groups.Clear();
         foreach (var group in BuildGroupsInOrder(items))
         {
@@ -1903,6 +1997,7 @@ public sealed class MediaLibraryViewModel : ViewModelBase
                 ? pageItems[i].GroupTitle
                 : null;
             PageCards[i].Set(pageItems[i].Item, groupTitle);
+            PageCards[i].SetFavorite(IsFavorite(pageItems[i].Item));
         }
 
         _pageToken++;
@@ -2026,4 +2121,22 @@ public sealed class MediaCard : ViewModelBase
         Item = item;
         GroupTitle = groupTitle;
     }
+
+    private bool _isFavorite;
+
+    public bool IsFavorite
+    {
+        get => _isFavorite;
+        private set
+        {
+            if (SetProperty(ref _isFavorite, value))
+            {
+                OnPropertyChanged(nameof(FavoriteGlyph));
+            }
+        }
+    }
+
+    public string FavoriteGlyph => IsFavorite ? "\uE735" : "\uE734";
+
+    internal void SetFavorite(bool favorite) => IsFavorite = favorite;
 }

@@ -301,6 +301,172 @@ public sealed class CompanionSettings
     [JsonPropertyName("kawaiiAccent")]
     public string KawaiiAccent { get; set; } = "#5A3796";
 
+    // --- Desktop (tray, compact sidebar, startup) ---
+
+    /// <summary>Closing the window hides it and the app keeps running in the tray.</summary>
+    [JsonPropertyName("desktopCloseToTray")]
+    public bool DesktopCloseToTray { get; set; }
+
+    /// <summary>The tray icon is created whenever this is on; without it closing quits.</summary>
+    [JsonPropertyName("desktopTrayIcon")]
+    public bool DesktopTrayIcon { get; set; } = true;
+
+    [JsonPropertyName("desktopStartWithWindows")]
+    public bool DesktopStartWithWindows { get; set; }
+
+    [JsonPropertyName("desktopStartMinimized")]
+    public bool DesktopStartMinimized { get; set; }
+
+    /// <summary>The narrow sidebar window, kept in step with the main window.</summary>
+    [JsonPropertyName("desktopCompactMode")]
+    public bool DesktopCompactMode { get; set; }
+
+    [JsonPropertyName("desktopCompactTopmost")]
+    public bool DesktopCompactTopmost { get; set; } = true;
+
+    [JsonPropertyName("desktopCompactDock")]
+    public string DesktopCompactDock { get; set; } = "right";
+
+    // --- Alerts (toast, sound, speech, Discord) ---
+
+    [JsonPropertyName("alertsToast")]
+    public bool AlertsToast { get; set; } = true;
+
+    [JsonPropertyName("alertsSound")]
+    public bool AlertsSound { get; set; }
+
+    [JsonPropertyName("alertsSpeech")]
+    public bool AlertsSpeech { get; set; }
+
+    /// <summary>A Discord webhook URL. Empty means no webhook.</summary>
+    [JsonPropertyName("alertsWebhookUrl")]
+    public string AlertsWebhookUrl { get; set; } = string.Empty;
+
+    [JsonPropertyName("alertsDoNotDisturb")]
+    public bool AlertsDoNotDisturb { get; set; }
+
+    [JsonPropertyName("alertsQuietHours")]
+    public bool AlertsQuietHours { get; set; }
+
+    /// <summary>"HH:mm" in local time.</summary>
+    [JsonPropertyName("alertsQuietStart")]
+    public string AlertsQuietStart { get; set; } = "23:00";
+
+    [JsonPropertyName("alertsQuietEnd")]
+    public string AlertsQuietEnd { get; set; } = "08:00";
+
+    [JsonPropertyName("alertsToastSeconds")]
+    public int AlertsToastSeconds { get; set; } = 7;
+
+    [JsonPropertyName("alertsFriendOnline")]
+    public bool AlertsFriendOnline { get; set; } = true;
+
+    [JsonPropertyName("alertsFriendOffline")]
+    public bool AlertsFriendOffline { get; set; }
+
+    [JsonPropertyName("alertsFriendJoinedWorld")]
+    public bool AlertsFriendJoinedWorld { get; set; } = true;
+
+    [JsonPropertyName("alertsInvite")]
+    public bool AlertsInvite { get; set; } = true;
+
+    [JsonPropertyName("alertsInviteRequest")]
+    public bool AlertsInviteRequest { get; set; } = true;
+
+    [JsonPropertyName("alertsFriendRequest")]
+    public bool AlertsFriendRequest { get; set; } = true;
+
+    [JsonPropertyName("alertsGroupInvite")]
+    public bool AlertsGroupInvite { get; set; } = true;
+
+    [JsonPropertyName("alertsNotification")]
+    public bool AlertsNotification { get; set; }
+
+    // --- Hotkeys and panic ---
+
+    [JsonPropertyName("hotkeysEnabled")]
+    public bool HotkeysEnabled { get; set; } = true;
+
+    [JsonPropertyName("hotkeyPanic")]
+    public string HotkeyPanic { get; set; } = "Ctrl+Shift+P";
+
+    [JsonPropertyName("hotkeyToggleWindow")]
+    public string HotkeyToggleWindow { get; set; } = "Ctrl+Shift+K";
+
+    [JsonPropertyName("hotkeyLock")]
+    public string HotkeyLock { get; set; } = "Ctrl+Shift+L";
+
+    [JsonPropertyName("panicStopChatbox")]
+    public bool PanicStopChatbox { get; set; } = true;
+
+    [JsonPropertyName("panicStatusOffline")]
+    public bool PanicStatusOffline { get; set; } = true;
+
+    [JsonPropertyName("panicCloseGame")]
+    public bool PanicCloseGame { get; set; }
+
+    // --- Lock screen ---
+
+    /// <summary>PBKDF2 hash of the interface code. Empty means no code is set.</summary>
+    [JsonPropertyName("lockPinHash")]
+    public string LockPinHash { get; set; } = string.Empty;
+
+    /// <summary>Minutes of no input before the window locks itself. 0 disables it.</summary>
+    [JsonPropertyName("lockAfterMinutes")]
+    public int LockAfterMinutes { get; set; } = 10;
+
+    // --- Social page ---
+
+    /// <summary>Days of history the Social page reads. 0 means everything.</summary>
+    [JsonPropertyName("socialRangeDays")]
+    public int SocialRangeDays { get; set; } = 90;
+
+    // --- Pinned worlds ---
+
+    [JsonPropertyName("pinnedWorldIds")]
+    public List<string> PinnedWorldIds { get; set; } = new();
+
+    // --- Local integration API ---
+
+    [JsonPropertyName("integrationApiEnabled")]
+    public bool IntegrationApiEnabled { get; set; }
+
+    [JsonPropertyName("integrationApiPort")]
+    public int IntegrationApiPort { get; set; } = 9787;
+
+    [JsonPropertyName("integrationApiToken")]
+    public string IntegrationApiToken { get; set; } = string.Empty;
+
+    // --- Status automation ---
+
+    [JsonPropertyName("statusRulesEnabled")]
+    public bool StatusRulesEnabled { get; set; }
+
+    [JsonPropertyName("statusRestorePrevious")]
+    public bool StatusRestorePrevious { get; set; } = true;
+
+    [JsonPropertyName("statusRules")]
+    public List<StatusRule> StatusRules { get; set; } = new();
+
+    // --- Data safety ---
+
+    [JsonPropertyName("backupOnStart")]
+    public bool BackupOnStart { get; set; }
+
+    [JsonPropertyName("backupFolder")]
+    public string BackupFolder { get; set; } = string.Empty;
+
+    [JsonPropertyName("backupKeep")]
+    public int BackupKeep { get; set; } = 7;
+
+    [JsonPropertyName("lastBackupAt")]
+    public DateTimeOffset? LastBackupAt { get; set; }
+
+    // --- Media ---
+
+    [JsonPropertyName("favoriteMediaPaths")]
+    public List<string> FavoriteMediaPaths { get; set; } = new();
+
     /// <summary>Version the user dismissed with "Later"; a newer release still notifies.</summary>
     [JsonPropertyName("skippedUpdateVersion")]
     public string? SkippedUpdateVersion { get; set; }

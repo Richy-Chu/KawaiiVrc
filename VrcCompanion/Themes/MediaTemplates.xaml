@@ -155,6 +155,7 @@
                        Visibility="{Binding HasGroupTitle, Converter={StaticResource BoolToVis}}"
                        Foreground="{StaticResource MutedBrush}" FontSize="10"
                        Margin="2,0,0,5" />
+            <Grid>
             <Button Padding="0" BorderThickness="0"
                     Background="Transparent"
                     Cursor="Hand"
@@ -182,6 +183,26 @@
                                          CornerRadius="12" />
                 </Border>
             </Button>
+            <Button Width="26" Height="26"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Top"
+                    Margin="0,6,14,0"
+                    Padding="0"
+                    Background="#B3120A22"
+                    BorderThickness="0"
+                    Cursor="Hand"
+                    ToolTip="Star this picture for favourites and export"
+                    Visibility="{Binding HasItem, Converter={StaticResource BoolToVis}}"
+                    Command="{Binding DataContext.MediaViewModel.ToggleFavoriteCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                    CommandParameter="{Binding Item}">
+                <TextBlock Text="{Binding FavoriteGlyph}"
+                           FontFamily="Segoe MDL2 Assets"
+                           FontSize="12"
+                           Foreground="#FBBF24"
+                           HorizontalAlignment="Center"
+                           VerticalAlignment="Center" />
+            </Button>
+            </Grid>
         </StackPanel>
     </DataTemplate>
 
