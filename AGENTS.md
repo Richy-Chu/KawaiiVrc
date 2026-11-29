@@ -6,13 +6,13 @@ KawaiiVrc is a WPF app (`VrcCompanion/`, net8.0-windows10.0.19041.0) with its xu
     dotnet build VrcCompanion.Tests/VrcCompanion.Tests.csproj -c Release -v q --nologo
     dotnet test VrcCompanion.Tests/VrcCompanion.Tests.csproj -c Release --no-build --nologo
 
-A full run is 1292 tests and takes about 6 minutes. CI builds with SDK 8, while a
+A full run is 1298 tests and takes about 6.5 minutes. CI builds with SDK 8, while a
 newer SDK may be the local default: to check SDK 8 compatibility, write a `global.json` with
 `{"sdk":{"version":"8.0.427","rollForward":"latestPatch"}}`, build, then delete it.
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.188**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.189**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -128,6 +128,39 @@ file inline and never freed it.
 
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
+
+### What 1.0.189 changed
+
+- **A bundle VRChat classifies as multipart no longer fails with "include a part number".**
+  `POST file/{id}` answers with the file record, and the version it created sits in `versions[0]`;
+  `CreateFileVersionAsync` read the wrapper as the version, found no `file.category` and assumed
+  `simple`, so a 50 MB bundle was PUT whole and VRChat refused it with a 400. The version is
+  unwrapped now, and `UploadFileDataAsync` also catches exactly that refusal (`NeedsMultipart`: 400
+  with "multipart" and "part number") and retries the same version as numbered parts. **Leave the
+  fallback in:** the response shape is the one part of this flow that cannot be tested without a
+  live upload.
+- **A saved or typed name is cleaned before it is sent.** `VrcFileUpload.SanitizeAvatarName` drops
+  control, zero-width/bidi (Format), unpaired-surrogate, private-use and line/paragraph separators,
+  collapses whitespace, trims, caps at `MaxAvatarNameLength` (60) without splitting an emoji, and
+  falls back to "Restored avatar" when nothing visible is left. `UploadAvatarBundleAsync` and
+  `UpdateAvatarAsync` both use it, so a restore and a rename follow the same rules.
+- **A bulk restore says what it will skip before it starts.** `ReuploadRestorePlanText` counts the
+  entries that have a bundle and a picture file that exists and names the rest ("Makes 500 new
+  avatars and skips 21 with no bundle and 5 with no picture of 526"), using the same tests the run
+  itself applies.
+- **One restore can take a new name, a new picture, or both.** `ReuploadUseCustomName` /
+  `ReuploadCustomName` (with `ReuploadRestoreNameText` showing the cleaned result) and
+  `ReuploadUseCustomPicture` / `ReuploadCustomPicturePath` are independent; `RestoreName` and
+  `RestoreImagePath` feed `UploadBundleAsAvatarAsync`, and `CanUploadBundle` now requires a picture
+  that exists rather than a saved path. They apply to **Restore this avatar** only; **Restore every
+  saved avatar** keeps each saved name and picture.
+- **A backup feeds the avatar tab's cache.** `BackupUploadedAvatarsAsync` saves the list it read with
+  `AvatarLibraryCache.Save`, and `AvatarViewModel.LoadAsync` publishes the session's cached own list
+  before asking VRChat and falls back to the disk copy on a 429 - so the tab shows avatars instead of
+  "VRChat's rate limit was reached" after a backup. **Do not make the tab's first read
+  unconditional again.**
+- **Tests: 1298.** `AvatarBundleRestoreTests` adds the name cap with an emoji, invisible-character
+  stripping, the empty fallback, and that ordinary punctuation and emoji survive.
 
 ### What 1.0.188 changed
 

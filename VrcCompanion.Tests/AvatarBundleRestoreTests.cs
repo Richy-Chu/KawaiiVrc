@@ -189,6 +189,41 @@ public sealed class AvatarBundleRestoreTests
     }
 
     [Fact]
+    public void ANameTooLongForVrchatIsCappedWithoutBreakingAnEmoji()
+    {
+        var name = string.Concat(Enumerable.Repeat("neko ", 20)) + "✨";
+
+        var clean = VrcFileUpload.SanitizeAvatarName(name);
+
+        Assert.True(clean.Length <= VrcFileUpload.MaxAvatarNameLength);
+        Assert.False(char.IsHighSurrogate(clean[^1]) || char.IsLowSurrogate(clean[^1]));
+        Assert.StartsWith("neko neko", clean);
+    }
+
+    [Fact]
+    public void InvisibleAndControlCharactersAreRemovedFromAName()
+    {
+        var clean = VrcFileUpload.SanitizeAvatarName("  Neko\u0000\u200B\u200E  Maid\t \u2028");
+
+        Assert.Equal("Neko Maid", clean);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("\u200B\u200E")]
+    public void ANameWithNothingVisibleFallsBackToAReadableOne(string name)
+    {
+        Assert.Equal("Restored avatar", VrcFileUpload.SanitizeAvatarName(name));
+    }
+
+    [Fact]
+    public void OrdinaryPunctuationAndEmojiStayInAName()
+    {
+        Assert.Equal("Neko (Maid) ✨ - v2", VrcFileUpload.SanitizeAvatarName("Neko (Maid) ✨ - v2"));
+    }
+
+    [Fact]
     public async Task ASavedBackupIsListedForRestoreWithoutAnAccountSession()
     {
         // The account may never be signed in again; the folder is what a restore reads.

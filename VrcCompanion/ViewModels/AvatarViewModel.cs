@@ -1774,6 +1774,7 @@ public sealed class AvatarViewModel : ViewModelBase
 
         IsBusy = true;
         ErrorMessage = null;
+        var accountId = _api.CurrentUser?.Id ?? string.Empty;
 
         try
         {
@@ -1798,8 +1799,15 @@ public sealed class AvatarViewModel : ViewModelBase
             // A big library is six requests and VRChat throttles it. Show the list read
             // last time first, so opening the tab is instant and a throttle has
             // something to keep instead of an error line.
-            var accountId = _api.CurrentUser?.Id ?? string.Empty;
-            if (!_api.TryGetCachedOwnAvatars(out _) && !string.IsNullOrWhiteSpace(accountId))
+            if (_api.TryGetCachedOwnAvatars(out var loadedThisSession) && loadedThisSession.Count > 0)
+            {
+                // A backup, an export or an earlier visit already read this list. It is the
+                // same list, so publishing it means a throttled read leaves a grid behind
+                // instead of replacing it with "the rate limit was reached".
+                PublishLibrary(loadedThisSession);
+                StatusMessage = $"Showing the {loadedThisSession.Count:N0} avatars already loaded; checking VRChat for newer ones…";
+            }
+            else if (!string.IsNullOrWhiteSpace(accountId))
             {
                 var saved = Services.AvatarLibraryCache.Load(accountId, out var savedAt);
                 if (saved.Count > 0)
@@ -1865,7 +1873,22 @@ public sealed class AvatarViewModel : ViewModelBase
             }
             else
             {
-                ErrorMessage = ex.Message;
+                // Nothing was read this session. The list from the last run is still a real
+                // answer from VRChat, so show it with a note rather than only the throttle.
+                var saved = string.IsNullOrWhiteSpace(accountId)
+                    ? Array.Empty<Avatar>()
+                    : Services.AvatarLibraryCache.Load(accountId, out _);
+                if (saved.Count > 0)
+                {
+                    PublishLibrary(saved);
+                    HasLoaded = true;
+                    StatusMessage = "Showing the avatars saved from the last read. VRChat is throttling the list; Refresh in a minute to check for newer ones.";
+                    NotifySummaryChanged();
+                }
+                else
+                {
+                    ErrorMessage = ex.Message;
+                }
             }
         }
         catch (HttpRequestException)

@@ -207,6 +207,7 @@ public sealed partial class MainViewModel
         OpenReuploadImageCommand = Track(new RelayCommand(OpenReuploadImage, () => !string.IsNullOrWhiteSpace(CurrentReupload?.ImagePath)));
         OpenAvatarBackupFolderCommand = Track(new RelayCommand(OpenAvatarBackupFolder));
         RefreshDataHealthCommand = Track(new RelayCommand(RefreshDataHealth));
+        ChooseReuploadCustomPictureCommand = Track(new RelayCommand(ChooseReuploadCustomPicture));
     }
 
     // ------------------------------------------------------------- queries
@@ -2161,6 +2162,62 @@ public sealed partial class MainViewModel
         }
     }
 
+    /// <summary>
+    /// What a bulk restore will make and what it will leave out, said before it starts: an
+    /// avatar without its own bundle, or without the saved picture a new avatar needs, cannot
+    /// be restored, and finding that out after a run of 500 is too late.
+    /// </summary>
+    public string ReuploadRestorePlanText
+    {
+        get
+        {
+            if (_reuploadBackup is null || _reuploadBackup.Avatars.Count == 0)
+            {
+                return string.Empty;
+            }
+
+            var total = _reuploadBackup.Avatars.Count;
+            var ready = 0;
+            var noBundle = 0;
+            var noPicture = 0;
+            foreach (var entry in _reuploadBackup.Avatars)
+            {
+                if (!entry.HasAnyBundle)
+                {
+                    noBundle++;
+                }
+                else if (string.IsNullOrWhiteSpace(entry.ImageFile) || !File.Exists(entry.ImageFile))
+                {
+                    noPicture++;
+                }
+                else
+                {
+                    ready++;
+                }
+            }
+
+            if (ready == 0)
+            {
+                return $"Nothing can be restored yet: all {total:N0} of these avatars are missing a bundle or a picture. Open the backup folder to see what was saved.";
+            }
+
+            var skipped = new List<string>();
+            if (noBundle > 0)
+            {
+                skipped.Add($"{noBundle:N0} with no bundle");
+            }
+
+            if (noPicture > 0)
+            {
+                skipped.Add($"{noPicture:N0} with no picture");
+            }
+
+            return skipped.Count == 0
+                ? $"Makes {ready:N0} new avatars - every saved avatar has a bundle and a picture."
+                : $"Makes {ready:N0} new avatars and skips {string.Join(" and ", skipped)} of {total:N0}.";
+        }
+    }
+
     /// <summary>The favourite line in the helper.</summary>
     public string ReuploadFavoritesText
     {
@@ -2413,6 +2470,140 @@ public sealed partial class MainViewModel
         }
     }
 
+    // ------------------------------------------ a new name or picture for one restore
+    // The saved name and picture are the way back to the same avatar. A reader who wants a
+    // new route can replace either one, or both, and the box below shows what will be sent.
+
+    private bool _reuploadUseCustomName;
+    private string _reuploadCustomName = string.Empty;
+    private bool _reuploadUseCustomPicture;
+    private string _reuploadCustomPicturePath = string.Empty;
+
+    /// <summary>Restore under a typed name instead of the one the backup saved.</summary>
+    public bool ReuploadUseCustomName
+    {
+        get => _reuploadUseCustomName;
+        set
+        {
+            if (!SetProperty(ref _reuploadUseCustomName, value))
+            {
+                return;
+            }
+
+            if (value && string.IsNullOrWhiteSpace(_reuploadCustomName))
+            {
+                _reuploadCustomName = CurrentReupload?.Title ?? string.Empty;
+                OnPropertyChanged(nameof(ReuploadCustomName));
+            }
+
+            OnPropertyChanged(nameof(ReuploadRestoreNameText));
+        }
+    }
+
+    /// <summary>What the name box holds; the sanitiser runs when the restore is pressed.</summary>
+    public string ReuploadCustomName
+    {
+        get => _reuploadCustomName;
+        set
+        {
+            if (SetProperty(ref _reuploadCustomName, value))
+            {
+                OnPropertyChanged(nameof(ReuploadRestoreNameText));
+            }
+        }
+    }
+
+    /// <summary>The name that is actually sent, after trimming and the length cap.</summary>
+    public string ReuploadRestoreNameText =>
+        $"Uploads as \"{RestoreName}\".";
+
+    /// <summary>Restore with a picture from this computer instead of the saved one.</summary>
+    public bool ReuploadUseCustomPicture
+    {
+        get => _reuploadUseCustomPicture;
+        set
+        {
+            if (!SetProperty(ref _reuploadUseCustomPicture, value))
+            {
+                return;
+            }
+
+            OnPropertyChanged(nameof(ReuploadCustomPictureText));
+            OnPropertyChanged(nameof(CanUploadBundle));
+            UploadBundleAsAvatarCommand.RaiseCanExecuteChanged();
+        }
+    }
+
+    public bool HasReuploadCustomPicture =>
+        !string.IsNullOrWhiteSpace(_reuploadCustomPicturePath) && File.Exists(_reuploadCustomPicturePath);
+
+    public string ReuploadCustomPicturePath
+    {
+        get => _reuploadCustomPicturePath;
+        private set
+        {
+            if (SetProperty(ref _reuploadCustomPicturePath, value))
+            {
+                OnPropertyChanged(nameof(HasReuploadCustomPicture));
+                OnPropertyChanged(nameof(ReuploadCustomPictureText));
+                OnPropertyChanged(nameof(CanUploadBundle));
+                UploadBundleAsAvatarCommand.RaiseCanExecuteChanged();
+            }
+        }
+    }
+
+    public string ReuploadCustomPictureText
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(_reuploadCustomPicturePath))
+            {
+                return "No picture chosen yet - the saved one is used.";
+            }
+
+            if (!File.Exists(_reuploadCustomPicturePath))
+            {
+                return "That picture file is gone; choose it again.";
+            }
+
+            var info = new FileInfo(_reuploadCustomPicturePath);
+            return $"{Path.GetFileName(_reuploadCustomPicturePath)} · {info.Length / (1024d * 1024d):N1} MB";
+        }
+    }
+
+    /// <summary>The picture a restore uploads: the chosen file, else the one saved with the avatar.</summary>
+    private string RestoreImagePath =>
+        ReuploadUseCustomPicture && HasReuploadCustomPicture
+            ? _reuploadCustomPicturePath
+            : CurrentReupload?.ImagePath ?? string.Empty;
+
+    private bool HasRestoreImage =>
+        !string.IsNullOrWhiteSpace(RestoreImagePath) && File.Exists(RestoreImagePath);
+
+    /// <summary>The name a restore sends: the typed one, else the saved one, always cleaned.</summary>
+    private string RestoreName =>
+        ReuploadUseCustomName && !string.IsNullOrWhiteSpace(_reuploadCustomName)
+            ? VrcFileUpload.SanitizeAvatarName(_reuploadCustomName)
+            : VrcFileUpload.SanitizeAvatarName(CurrentReupload?.Title);
+
+    private void ChooseReuploadCustomPicture()
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "Choose the picture this restore uploads",
+            Filter = "Pictures (*.png;*.jpg;*.jpeg;*.webp)|*.png;*.jpg;*.jpeg;*.webp|All files (*.*)|*.*",
+            CheckFileExists = true
+        };
+        if (dialog.ShowDialog() == true)
+        {
+            ReuploadCustomPicturePath = dialog.FileName;
+            ReuploadUseCustomPicture = true;
+            ReuploadBundleStatus = HasRestoreImage
+                ? "Ready: the restore uses the picture you chose."
+                : "Choose a picture file that still exists.";
+        }
+    }
+
     /// <summary>Private by default: a new avatar does not have to be listed to be worn.</summary>
     public bool ReuploadBundlePublic
     {
@@ -2444,7 +2635,7 @@ public sealed partial class MainViewModel
         !IsBundleUploading &&
         ReuploadAccountMatches &&
         HasReuploadBundle &&
-        CurrentReupload is { HasImage: true };
+        HasRestoreImage;
 
     private void ChooseReuploadBundle()
     {
@@ -2492,6 +2683,15 @@ public sealed partial class MainViewModel
             { HasQuestBundle: true } => item.QuestBundlePath,
             _ => string.Empty
         };
+
+        // The name box starts from the avatar on screen, so a custom name never carries
+        // over from the previous one.
+        if (ReuploadUseCustomName)
+        {
+            ReuploadCustomName = item?.Title ?? string.Empty;
+        }
+
+        OnPropertyChanged(nameof(ReuploadRestoreNameText));
     }
 
     /// <summary>Every real bundle of an avatar: the PC one, the Quest one, or both.</summary>
@@ -2801,13 +3001,16 @@ public sealed partial class MainViewModel
             return;
         }
 
-        if (!item.HasImage || !File.Exists(item.ImagePath))
+        if (!HasRestoreImage)
         {
-            ReuploadBundleStatus = "A new avatar needs a picture, and this saved one has none. Back up again to download it.";
+            ReuploadBundleStatus = ReuploadUseCustomPicture && !string.IsNullOrWhiteSpace(_reuploadCustomPicturePath)
+                ? "That custom picture is gone; choose it again."
+                : "A new avatar needs a picture. This saved one has none, so choose a custom picture first.";
             return;
         }
 
-        var name = string.IsNullOrWhiteSpace(item.Title) ? "Restored avatar" : item.Title;
+        var name = RestoreName;
+        var imagePath = RestoreImagePath;
         var bundle = ReuploadBundlePath;
 
         IsBundleUploading = true;
@@ -2818,7 +3021,7 @@ public sealed partial class MainViewModel
         {
             var result = await _api.UploadAvatarBundleAsync(
                 bundle,
-                item.ImagePath,
+                imagePath,
                 name,
                 ReuploadBundlePublic ? "public" : "private",
                 progress,
@@ -2960,6 +3163,7 @@ public sealed partial class MainViewModel
     public AsyncRelayCommand LoadReuploadTargetsCommand { get; private set; } = null!;
     public AsyncRelayCommand ApplyAvatarUploadCommand { get; private set; } = null!;
     public RelayCommand ChooseReuploadBundleCommand { get; private set; } = null!;
+    public RelayCommand ChooseReuploadCustomPictureCommand { get; private set; } = null!;
     public AsyncRelayCommand UploadBundleAsAvatarCommand { get; private set; } = null!;
     public RelayCommand CancelBundleUploadCommand { get; private set; } = null!;
     public AsyncRelayCommand SaveCurrentBundleCommand { get; private set; } = null!;
@@ -3357,6 +3561,11 @@ public sealed partial class MainViewModel
                 AvatarBackupProgressText = "Nothing to save.";
                 return;
             }
+
+            // This is the same list the Avatars tab shows, so it is handed to the tab's own
+            // cache: opening the tab after a backup then always has something to render,
+            // even if VRChat is throttling the list at that moment.
+            AvatarLibraryCache.Save(accountId, avatars);
 
             AvatarBackupProgressText = $"Saving names and pictures (0 of {avatars.Count:N0})…";
             var pictureProgress = new Progress<(int Done, int Total)>(row =>
@@ -3888,6 +4097,8 @@ public sealed partial class MainViewModel
         OnPropertyChanged(nameof(CanApplyAvatarUpload));
         OnPropertyChanged(nameof(ReuploadFavoritesText));
         OnPropertyChanged(nameof(ReuploadBundleSummaryText));
+        OnPropertyChanged(nameof(ReuploadRestorePlanText));
+        OnPropertyChanged(nameof(ReuploadRestoreNameText));
         ApplyAvatarUploadCommand.RaiseCanExecuteChanged();
         SaveCurrentBundleCommand.RaiseCanExecuteChanged();
         RestoreAllBundlesCommand.RaiseCanExecuteChanged();

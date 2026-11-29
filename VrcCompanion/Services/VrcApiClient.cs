@@ -3709,7 +3709,8 @@ public sealed class VrcApiClient : IDisposable
         var payload = new Dictionary<string, object?>(StringComparer.Ordinal);
         if (!string.IsNullOrWhiteSpace(name))
         {
-            payload["name"] = name.Trim();
+            // A rename goes through the same name rules as a new upload.
+            payload["name"] = VrcFileUpload.SanitizeAvatarName(name);
         }
 
         if (description is not null)
@@ -3794,11 +3795,9 @@ public sealed class VrcApiClient : IDisposable
                 $"VRChat accepts at most {VrcFileUpload.MaxPcBundleBytes / (1024 * 1024)} MB for a PC avatar bundle; this one is {bundle.Length / (1024 * 1024)} MB.");
         }
 
-        name = name.Trim();
-        if (name.Length > 60)
-        {
-            name = name[..60].TrimEnd();
-        }
+        // A saved or typed name can be longer or carry characters VRChat refuses; the
+        // upload fails with a bare 400 when it does, so it is cleaned here for every caller.
+        name = VrcFileUpload.SanitizeAvatarName(name);
 
         // An avatar can be Quest-only; then its single bundle is the android one.
         var primaryIsPc = VrcFileUpload.IsPcPlatform(primaryPlatform);
@@ -4147,7 +4146,18 @@ public sealed class VrcApiClient : IDisposable
             cancellationToken).ConfigureAwait(false);
 
         using var document = JsonDocument.Parse(body);
+
+        // The answer is the version this call created, but a response can also wrap it in a
+        // versions array. Reading the wrapper as the version found no category and assumed
+        // "simple", which VRChat answers with 400 for the files it classifies as multipart.
         var root = document.RootElement;
+        if (root.TryGetProperty("versions", out var versions) &&
+            versions.ValueKind == JsonValueKind.Array &&
+            versions.GetArrayLength() > 0)
+        {
+            root = versions[0];
+        }
+
         var version = root.TryGetProperty("version", out var versionElement) && versionElement.TryGetInt32(out var parsed)
             ? parsed
             : 1;
@@ -4184,14 +4194,22 @@ public sealed class VrcApiClient : IDisposable
     {
         if (simple)
         {
-            var url = await StartFilePartAsync(fileId, version, fileType, null, cancellationToken).ConfigureAwait(false);
-            using var stream = openRange(0, length);
-            using var content = new StreamContent(stream);
-            content.Headers.ContentMD5 = Convert.FromBase64String(md5);
-            content.Headers.ContentType = new MediaTypeHeaderValue(contentType);
-            await PutToUploadUrlAsync(url, content, cancellationToken).ConfigureAwait(false);
-            await FinishFilePartAsync(fileId, version, fileType, null, cancellationToken).ConfigureAwait(false);
-            return;
+            try
+            {
+                var url = await StartFilePartAsync(fileId, version, fileType, null, cancellationToken).ConfigureAwait(false);
+                using var stream = openRange(0, length);
+                using var content = new StreamContent(stream);
+                content.Headers.ContentMD5 = Convert.FromBase64String(md5);
+                content.Headers.ContentType = new MediaTypeHeaderValue(contentType);
+                await PutToUploadUrlAsync(url, content, cancellationToken).ConfigureAwait(false);
+                await FinishFilePartAsync(fileId, version, fileType, null, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            catch (VrcApiException ex) when (NeedsMultipart(ex))
+            {
+                // VRChat classifies each version itself. When its answer did not say so, the
+                // plain start is refused and the same version still takes numbered parts.
+            }
         }
 
         var parts = VrcFileUpload.PlanParts(length);
@@ -4253,6 +4271,12 @@ public sealed class VrcApiClient : IDisposable
             JsonContent.Create(payload),
             cancellationToken).ConfigureAwait(false);
     }
+
+    /// <summary>VRChat's refusal of a whole-file upload: "slice up that file and include a part number".</summary>
+    private static bool NeedsMultipart(VrcApiException ex) =>
+        ex.StatusCode == 400 &&
+        ex.Message.Contains("multipart", StringComparison.OrdinalIgnoreCase) &&
+        ex.Message.Contains("part number", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>PUTs a part to the S3 URL VRChat handed back, and answers its ETag.</summary>
     private static async Task<string?> PutToUploadUrlAsync(

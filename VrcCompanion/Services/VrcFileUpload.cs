@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.IO;
+using System.Text;
 
 namespace VrcCompanion.Services;
 
@@ -33,6 +35,74 @@ public static class VrcFileUpload
 
     /// <summary>The Unity version a bundle built for the current SDK reports.</summary>
     public const string DefaultUnityVersion = "2022.3.22f1";
+
+    /// <summary>VRChat refuses an avatar name longer than this.</summary>
+    public const int MaxAvatarNameLength = 60;
+
+    /// <summary>
+    /// A name as it can be sent to VRChat: a saved title is whatever the avatar was called,
+    /// and an upload fails on a name that is too long or carries control, zero-width or
+    /// unpaired characters. Wording is kept as written - only those characters go, spaces
+    /// collapse, and the cap never cuts an emoji in half.
+    /// </summary>
+    public static string SanitizeAvatarName(string? name, string fallback = "Restored avatar")
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return fallback;
+        }
+
+        var builder = new StringBuilder(name.Length);
+        var lastWasSpace = false;
+        foreach (var rune in name.EnumerateRunes())
+        {
+            if (Rune.IsWhiteSpace(rune))
+            {
+                if (!lastWasSpace && builder.Length > 0)
+                {
+                    builder.Append(' ');
+                }
+
+                lastWasSpace = true;
+                continue;
+            }
+
+            // Control and format characters cover zero-width spaces and bidi marks, which
+            // are invisible in the app but make VRChat answer 400.
+            if (Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control
+                or UnicodeCategory.Format
+                or UnicodeCategory.Surrogate
+                or UnicodeCategory.PrivateUse
+                or UnicodeCategory.LineSeparator
+                or UnicodeCategory.ParagraphSeparator)
+            {
+                continue;
+            }
+
+            builder.Append(rune.ToString());
+            lastWasSpace = false;
+        }
+
+        var cleaned = builder.ToString().Trim();
+        if (cleaned.Length == 0)
+        {
+            return fallback;
+        }
+
+        if (cleaned.Length > MaxAvatarNameLength)
+        {
+            var length = MaxAvatarNameLength;
+            if (char.IsHighSurrogate(cleaned[length - 1]))
+            {
+                // The cap would split a surrogate pair and leave an unpaired half.
+                length--;
+            }
+
+            cleaned = cleaned[..length].TrimEnd();
+        }
+
+        return cleaned.Length == 0 ? fallback : cleaned;
+    }
 
     /// <summary>Whether a platform string names the PC build VRChat calls standalonewindows.</summary>
     public static bool IsPcPlatform(string? platform) => platform?.Trim().ToLowerInvariant() switch

@@ -3223,6 +3223,50 @@
                                                                        Style="{StaticResource MutedText}"
                                                                        TextWrapping="Wrap"
                                                                        Margin="0,3,0,8" />
+
+                                                            <!-- The saved name and picture are the way back to the same avatar;
+                                                                 either can be replaced with something new, independently. -->
+                                                            <CheckBox Style="{StaticResource FriendlyCheckBox}"
+                                                                      Content="Use a different name"
+                                                                      IsChecked="{Binding ReuploadUseCustomName}"
+                                                                      Margin="0,0,0,6" />
+                                                            <TextBox Style="{StaticResource InputBox}"
+                                                                     Text="{Binding ReuploadCustomName, UpdateSourceTrigger=PropertyChanged}"
+                                                                     MaxLength="120"
+                                                                     Margin="0,0,0,4"
+                                                                     Visibility="{Binding ReuploadUseCustomName, Converter={StaticResource BoolToVis}}" />
+                                                            <TextBlock Text="{Binding ReuploadRestoreNameText}"
+                                                                       Style="{StaticResource MutedText}"
+                                                                       TextWrapping="Wrap"
+                                                                       Visibility="{Binding ReuploadUseCustomName, Converter={StaticResource BoolToVis}}"
+                                                                       Margin="0,0,0,6" />
+                                                            <CheckBox Style="{StaticResource FriendlyCheckBox}"
+                                                                      Content="Use a different picture"
+                                                                      IsChecked="{Binding ReuploadUseCustomPicture}"
+                                                                      Margin="0,0,0,6" />
+                                                            <StackPanel Visibility="{Binding ReuploadUseCustomPicture, Converter={StaticResource BoolToVis}}"
+                                                                        Margin="0,0,0,6">
+                                                                <Button Style="{StaticResource SecondaryButton}"
+                                                                        Content="Choose a PNG…"
+                                                                        HorizontalAlignment="Left"
+                                                                        Padding="11,5"
+                                                                        FontSize="10.5"
+                                                                        Command="{Binding ChooseReuploadCustomPictureCommand}" />
+                                                                <TextBlock Text="{Binding ReuploadCustomPictureText}"
+                                                                           Style="{StaticResource MutedText}"
+                                                                           TextWrapping="Wrap"
+                                                                           Margin="0,4,0,0" />
+                                                            </StackPanel>
+                                                            <TextBlock Text="These two apply to Restore this avatar; Restore every saved avatar keeps each saved name and picture."
+                                                                       Style="{StaticResource MutedText}"
+                                                                       TextWrapping="Wrap"
+                                                                       FontSize="9.5"
+                                                                       Margin="0,0,0,8" />
+                                                            <TextBlock Text="{Binding ReuploadRestorePlanText}"
+                                                                       FontSize="10.5"
+                                                                       Foreground="{StaticResource AccentHoverBrush}"
+                                                                       TextWrapping="Wrap"
+                                                                       Margin="0,0,0,8" />
                                                             <WrapPanel>
                                                                 <Button Style="{StaticResource PrimaryButton}"
                                                                         Content="Restore this avatar"
