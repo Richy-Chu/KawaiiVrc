@@ -168,6 +168,9 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     private DateTimeOffset _lastSelfActivityRefreshAt = DateTimeOffset.MinValue;
     private DateTimeOffset _lastLocalAvatarSwitchAt = DateTimeOffset.MinValue;
     private readonly Dictionary<string, string> _lastLoggedAvatars = new(StringComparer.Ordinal);
+    // The creator last applied to a player's logged avatar. VRChat's unpack line arrives after
+    // the switch, so a creator can become known while the switch itself is already old.
+    private readonly Dictionary<string, string> _lastLoggedAvatarAuthors = new(StringComparer.Ordinal);
     private string _lastLoggedAvatarLocation = string.Empty;
     private string _historyAccountId = string.Empty;
     private int _profileZIndex = 30;
@@ -6779,15 +6782,31 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 // The first snapshot is the state when this app started. It is
                 // not a change, so do not flood Activity with old switches.
                 _lastLoggedAvatars[userId] = logged.Name;
+                _lastLoggedAvatarAuthors[userId] = logged.AuthorName ?? string.Empty;
                 continue;
             }
 
             if (string.Equals(previousName, logged.Name, StringComparison.Ordinal))
             {
+                // VRChat writes the creator with the unpack line, which it prints when the
+                // download finishes - seconds, sometimes a minute, after the switch. The row
+                // was already written without it, so hand that late creator to the row instead
+                // of dropping it; without it the row has no picture and its card cannot
+                // identify the avatar.
+                var lateAuthor = logged.AuthorName ?? string.Empty;
+                if (lateAuthor.Length > 0 &&
+                    (!_lastLoggedAvatarAuthors.TryGetValue(userId, out var appliedAuthor) ||
+                     !string.Equals(appliedAuthor, lateAuthor, StringComparison.Ordinal)))
+                {
+                    _lastLoggedAvatarAuthors[userId] = lateAuthor;
+                    ActivityFeedViewModel?.ApplyLoggedAvatarAuthor(userId, logged.Name, lateAuthor);
+                }
+
                 continue;
             }
 
             _lastLoggedAvatars[userId] = logged.Name;
+            _lastLoggedAvatarAuthors[userId] = logged.AuthorName ?? string.Empty;
             var friend = Friends.FirstOrDefault(candidate =>
                 string.Equals(candidate.Id, userId, StringComparison.Ordinal));
             if (friend is null)
@@ -9173,9 +9192,18 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             try
             {
                 var user = await _api.GetUserAsync(entry.UserId, forceRefresh: true);
+                // The record's avatar is this row's avatar when the record names the same name
+                // the log wrote, or - for a row that already draws a picture - when that
+                // picture is the record's. A profile naming another avatar is about a later
+                // switch and must not fill this row's id. A picture-less row had no way to
+                // match before this, so the name is what identifies it now.
+                var profileNamesThisAvatar = user is not null &&
+                                             !string.IsNullOrWhiteSpace(name) &&
+                                             !string.IsNullOrWhiteSpace(user.CurrentAvatarName) &&
+                                             ImageUrlHelper.AvatarNamesLikelyMatch(name, user.CurrentAvatarName);
                 if (user is not null &&
                     !string.IsNullOrWhiteSpace(user.CurrentAvatar) &&
-                    ActivityAvatarImageMatches(user, entry.AvatarUrl))
+                    (profileNamesThisAvatar || ActivityAvatarImageMatches(user, entry.AvatarUrl)))
                 {
                     entry.AvatarId = user.CurrentAvatar;
                     // The player's own record gave both the id and the picture, so this
@@ -9186,6 +9214,25 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                         !string.IsNullOrWhiteSpace(user.CurrentAvatarAuthorName))
                     {
                         entry.AvatarAuthor = user.CurrentAvatarAuthorName;
+                    }
+
+                    if (profileNamesThisAvatar)
+                    {
+                        // The record names this row's avatar, so its picture is this avatar's
+                        // too. Without it a row the log saved without a picture stayed empty
+                        // even though the player's own record had the answer.
+                        var profilePicture = ImageUrlHelper.PickAvatarThumbnailUrl(
+                            null,
+                            null,
+                            user.CurrentAvatarThumbnailImageUrl,
+                            user.CurrentAvatarImageUrl,
+                            256);
+                        if (!string.IsNullOrWhiteSpace(profilePicture))
+                        {
+                            entry.AvatarUrl = profilePicture;
+                            entry.AvatarPictureSource =
+                                "The player's own VRChat record - this avatar's name";
+                        }
                     }
 
                     entry.SetAvatarName(user.CurrentAvatarName);
@@ -9220,12 +9267,12 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 var avatar = await _api.GetAvatarAsync(entry.AvatarId);
                 if (avatar is not null)
                 {
+                    // VRChat's record and its log can spell one name with different
+                    // punctuation or width, and an exact comparison then refused the avatar's
+                    // own record (and its picture) for a spelling difference alone.
                     var nameMatches = string.IsNullOrWhiteSpace(name) ||
                                       string.IsNullOrWhiteSpace(avatar.Name) ||
-                                      string.Equals(
-                                          avatar.Name.Trim(),
-                                          name.Trim(),
-                                          StringComparison.OrdinalIgnoreCase);
+                                      ImageUrlHelper.AvatarNamesLikelyMatch(name, avatar.Name);
                     // A saved id can belong to another avatar that shares the name. The
                     // author the log named is what tells the two apart, so a record by a
                     // different author is not this avatar, whatever its id says.

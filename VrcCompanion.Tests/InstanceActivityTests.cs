@@ -423,6 +423,53 @@ public class InstanceActivityTests
     }
 
     [Fact]
+    public void AnUnpackLineThatArrivesAfterASlowDownloadStillNamesTheSwitch()
+    {
+        using var log = new LogFile(
+            $"2026.11.27 12:00:00 Log        -  [Behaviour] Joining {Location}",
+            $"2026.11.27 12:00:05 Log        -  [Behaviour] OnPlayerJoined Someone ({SomeoneId})",
+            // VRChat writes the switch when the download starts and the unpack line when it
+            // finishes - five seconds later here, and longer for a big avatar. The switch row
+            // is already recorded by then, so the creator has to be attached to it.
+            "2026.11.27 12:00:07 Log        -  [Behaviour] Switching Someone to avatar Miruu",
+            "2026.11.27 12:00:12 Log        -  [AssetBundleDownloadManager] [1] Unpacking Avatar (Miruu by Twilight)");
+
+        var service = new VrChatLogPlayerService(() => log.Path);
+        var activity = service.Poll()!.Activity!;
+
+        var row = Assert.Single(activity, entry => entry.Kind == VrChatLogActivityKind.AvatarChanged);
+        Assert.Equal("Someone", row.DisplayName);
+        Assert.Equal("Miruu", row.AvatarName);
+        Assert.Equal("Twilight", row.AvatarAuthor);
+    }
+
+    [Fact]
+    public void SwitchingBackToAnAvatarThisPlayerAlreadyLoadedKeepsItsCreator()
+    {
+        using var log = new LogFile(
+            $"2026.11.27 12:00:00 Log        -  [Behaviour] Joining {Location}",
+            $"2026.11.27 12:00:05 Log        -  [Behaviour] OnPlayerJoined Someone ({SomeoneId})",
+            "2026.11.27 12:00:07 Log        -  [Behaviour] Switching Someone to avatar Miruu",
+            "2026.11.27 12:00:12 Log        -  [AssetBundleDownloadManager] [1] Unpacking Avatar (Miruu by Twilight)",
+            "2026.11.27 12:00:30 Log        -  [Behaviour] Switching Someone to avatar Vesta",
+            "2026.11.27 12:00:32 Log        -  [AssetBundleDownloadManager] [1] Unpacking Avatar (Vesta by Siniiq)",
+            // Back to an avatar VRChat still has loaded, so there is no unpack line for it.
+            "2026.11.27 12:01:00 Log        -  [Behaviour] Switching Someone to avatar Miruu");
+
+        var service = new VrChatLogPlayerService(() => log.Path);
+        var rows = service.Poll()!
+            .Activity!
+            .Where(entry => entry.Kind == VrChatLogActivityKind.AvatarChanged)
+            .ToList();
+
+        Assert.Equal(3, rows.Count);
+        Assert.Equal("Twilight", rows[0].AvatarAuthor);
+        Assert.Equal("Siniiq", rows[1].AvatarAuthor);
+        // The creator came from this player's own earlier load of this avatar.
+        Assert.Equal("Twilight", rows[2].AvatarAuthor);
+    }
+
+    [Fact]
     public void AnAuthorFromAnotherPlayersAvatarLoadIsNotAttachedToASharedName()
     {
         using var log = new LogFile(

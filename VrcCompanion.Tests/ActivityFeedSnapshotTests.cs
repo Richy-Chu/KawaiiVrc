@@ -617,6 +617,97 @@ public class ActivityFeedSnapshotTests
     }
 
     [Fact]
+    public void ALateCreatorNamesTheRowThatWasSavedWithoutIt()
+    {
+        var directory = Path.Combine(
+            Path.GetTempPath(),
+            "VrcCompanionTests",
+            Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            TestHooks.UseCommunityHandler(new LateAuthorRecordHandler());
+            using var api = new VrcApiClient(null, new LateAuthorRecordHandler());
+            var feed = new ActivityFeedViewModel(
+                api,
+                new ActivityStore(Path.Combine(directory, "activity.json")),
+                new FriendAvatarStore(Path.Combine(directory, "avatars.json")));
+            feed.SetAccount("acct_late_author");
+            var friend = new VrcUser
+            {
+                Id = "usr_late",
+                DisplayName = "Late",
+                Username = "late",
+                Location = "wrld_test:1"
+            };
+
+            // VRChat wrote the switch before the download finished, so the row was saved
+            // without its creator and had nothing to search by.
+            feed.ApplyLoggedAvatarChange(friend, "Vesta", null);
+            var entry = Assert.Single(feed.Entries);
+            Assert.True(string.IsNullOrWhiteSpace(entry.AvatarAuthor));
+
+            // The unpack line lands afterwards and names the creator.
+            feed.ApplyLoggedAvatarAuthor("usr_late", "Vesta", "Siniiq");
+
+            Assert.Equal("Siniiq", entry.AvatarAuthor);
+            Settle.Until(() => entry.AvatarUrl.Length > 0);
+            Assert.Equal("avtr_vesta", entry.AvatarId);
+            Assert.Contains("file_vesta", entry.AvatarUrl);
+            Assert.Equal("A public avatar index (by name and creator)", entry.AvatarPictureSource);
+        }
+        finally
+        {
+            TestHooks.UseCommunityHandler(null);
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void APunctuationOnlySpellingDifferenceStillNamesTheRowsAvatar()
+    {
+        var directory = Path.Combine(
+            Path.GetTempPath(),
+            "VrcCompanionTests",
+            Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            using var api = new VrcApiClient(null, new CassidyRecordHandler());
+            var feed = new ActivityFeedViewModel(
+                api,
+                new ActivityStore(Path.Combine(directory, "activity.json")),
+                new FriendAvatarStore(Path.Combine(directory, "avatars.json")));
+            feed.SetAccount("acct_cassidy");
+            var friend = new VrcUser
+            {
+                Id = "usr_cassidy",
+                DisplayName = "Cassidy",
+                Username = "cassidy",
+                CurrentAvatar = "avtr_cassidy",
+                CurrentAvatarThumbnailImageUrl =
+                    "https://api.vrchat.cloud/api/1/image/file_previous/1/256",
+                Location = "wrld_test:1"
+            };
+
+            // The log spells it "!~Cassidy~!" and the record "ǃ~Cassidy~ǃ". The id came from
+            // the player's own record, so only the punctuation differs - and an exact name
+            // comparison refused that record and left the row without its picture.
+            feed.ApplyLoggedAvatarChange(friend, "!~Cassidy~!", null);
+
+            var entry = Assert.Single(feed.Entries);
+            Settle.Until(() => entry.AvatarUrl.Length > 0);
+            Assert.Equal("avtr_cassidy", entry.AvatarId);
+            Assert.Contains("file_cassidy", entry.AvatarUrl);
+            Assert.Equal("VRChat's record for this row's saved id", entry.AvatarPictureSource);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public void ARecordNamingADifferentAvatarDoesNotClaimTheSwitch()
     {
         using var api = new VrcApiClient();
@@ -1710,6 +1801,76 @@ public class ActivityFeedSnapshotTests
                       }
                       """
                     : "[]";
+
+            return System.Threading.Tasks.Task.FromResult(
+                new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new System.Net.Http.StringContent(
+                        body,
+                        System.Text.Encoding.UTF8,
+                        "application/json")
+                });
+        }
+    }
+
+    /// <summary>
+    /// Answers the name search for "Vesta" with a public record by the creator the log wrote,
+    /// which is what a row's late creator lets it find.
+    /// </summary>
+    private sealed class LateAuthorRecordHandler : System.Net.Http.HttpMessageHandler
+    {
+        private const string Record = """
+            {
+              "id": "avtr_vesta",
+              "name": "Vesta",
+              "authorName": "Siniiq",
+              "releaseStatus": "public",
+              "thumbnailImageUrl": "https://api.vrchat.cloud/api/1/image/file_vesta/1/256"
+            }
+            """;
+
+        protected override System.Threading.Tasks.Task<System.Net.Http.HttpResponseMessage> SendAsync(
+            System.Net.Http.HttpRequestMessage request,
+            System.Threading.CancellationToken cancellationToken)
+        {
+            var path = request.RequestUri?.AbsolutePath ?? string.Empty;
+            var body = path.EndsWith("/avatars", StringComparison.Ordinal) &&
+                       request.RequestUri?.Query.Contains("search=Vesta", StringComparison.Ordinal) == true
+                ? $"[{Record}]"
+                : "[]";
+
+            return System.Threading.Tasks.Task.FromResult(
+                new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new System.Net.Http.StringContent(
+                        body,
+                        System.Text.Encoding.UTF8,
+                        "application/json")
+                });
+        }
+    }
+
+    /// <summary>
+    /// The record for avtr_cassidy, whose name differs from the log's only in its punctuation.
+    /// </summary>
+    private sealed class CassidyRecordHandler : System.Net.Http.HttpMessageHandler
+    {
+        protected override System.Threading.Tasks.Task<System.Net.Http.HttpResponseMessage> SendAsync(
+            System.Net.Http.HttpRequestMessage request,
+            System.Threading.CancellationToken cancellationToken)
+        {
+            var path = request.RequestUri?.AbsolutePath ?? string.Empty;
+            var body = path.EndsWith("/avatars/avtr_cassidy", StringComparison.Ordinal)
+                ? """
+                  {
+                    "id": "avtr_cassidy",
+                    "name": "ǃ~Cassidy~ǃ",
+                    "authorName": "Maker",
+                    "releaseStatus": "public",
+                    "thumbnailImageUrl": "https://api.vrchat.cloud/api/1/image/file_cassidy/1/256"
+                  }
+                  """
+                : "[]";
 
             return System.Threading.Tasks.Task.FromResult(
                 new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)

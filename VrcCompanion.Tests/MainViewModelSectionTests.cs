@@ -202,6 +202,40 @@ public class MainViewModelSectionTests
     }
 
     [Fact]
+    public void AProfileThatNamesTheRowsAvatarFillsItsIdAndPicture()
+    {
+        RunOnSta(() =>
+        {
+            using var api = new VrcApiClient(null, new ProfileNamesAvatarHandler());
+            var shell = new MainViewModel(api);
+            TestHooks.SetLoggedIn(shell);
+            var avatars = new AvatarViewModel(api);
+            TestHooks.AttachAvatarViewModel(shell, avatars);
+            // A switch line VRChat wrote before its avatar download finished: no id, no
+            // picture and (until the unpack line) no creator. The player's own record names
+            // the avatar they wear, so it is the one source that can fill the row.
+            var entry = new ActivityEntry
+            {
+                Type = ActivityType.AvatarChanged,
+                UserId = "usr_late",
+                DisplayName = "Late",
+                AvatarName = "Vesta",
+                Details = "changed avatar · Vesta"
+            };
+
+            shell.OpenActivityAvatarCommand.Execute(entry);
+            Settle.Until(() => avatars.SelectedAvatar?.Id == "avtr_vesta");
+
+            Assert.Equal("Vesta", avatars.SelectedAvatar!.Name);
+            Assert.True(avatars.SelectedAvatar.CanUse);
+            Assert.Contains("file_vesta", avatars.SelectedAvatar.DisplayImageUrl);
+            Assert.Equal("avtr_vesta", entry.AvatarId);
+            Assert.Equal("Siniiq", entry.AvatarAuthor);
+            Assert.Contains("file_vesta", entry.AvatarUrl);
+        });
+    }
+
+    [Fact]
     public void ANameOnlyRowWithoutAnAuthorKeepsItsPictureAndLocksTheRecord()
     {
         RunOnSta(() =>
@@ -1585,6 +1619,55 @@ public class MainViewModelSectionTests
             if (path.Contains("/avatars/avtr_own_pixel", StringComparison.Ordinal))
             {
                 return Json(OwnAvatarLibraryHandler.Record);
+            }
+
+            return Json("[]");
+        }
+
+        private static Task<HttpResponseMessage> Json(string json)
+            => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(json, Encoding.UTF8, "application/json")
+            });
+    }
+
+    /// <summary>
+    /// The player's own record names the avatar a switch row is about, and their profile
+    /// picture is that avatar's.
+    /// </summary>
+    private sealed class ProfileNamesAvatarHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            var path = request.RequestUri?.AbsolutePath ?? string.Empty;
+            if (path.EndsWith("/users/usr_late", StringComparison.Ordinal))
+            {
+                return Json("""
+                    {
+                      "id": "usr_late",
+                      "displayName": "Late",
+                      "username": "late",
+                      "currentAvatar": "avtr_vesta",
+                      "currentAvatarName": "Vesta",
+                      "currentAvatarAuthorName": "Siniiq",
+                      "currentAvatarThumbnailImageUrl": "https://api.vrchat.cloud/api/1/image/file_vesta/1/256"
+                    }
+                    """);
+            }
+
+            if (path.EndsWith("/avatars/avtr_vesta", StringComparison.Ordinal))
+            {
+                return Json("""
+                    {
+                      "id": "avtr_vesta",
+                      "name": "Vesta",
+                      "authorName": "Siniiq",
+                      "releaseStatus": "public",
+                      "thumbnailImageUrl": "https://api.vrchat.cloud/api/1/image/file_vesta/1/256"
+                    }
+                    """);
             }
 
             return Json("[]");

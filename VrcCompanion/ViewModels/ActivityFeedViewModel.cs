@@ -696,6 +696,46 @@ public sealed class ActivityFeedViewModel : ViewModelBase
     }
 
     /// <summary>
+    /// Gives a row the creator VRChat printed after the switch was already recorded. The
+    /// client writes "Unpacking Avatar (name by author)" when a download finishes, which can
+    /// be a minute after "Switching ... to avatar ...", so the row was saved without it and
+    /// stayed a name-only row: no picture, and a card that cannot identify the avatar. This is
+    /// the creator that arrived late, and it starts the same lookup an on-time one would.
+    /// </summary>
+    public void ApplyLoggedAvatarAuthor(string userId, string avatarName, string avatarAuthor)
+    {
+        if (_accountId is null ||
+            string.IsNullOrWhiteSpace(userId) ||
+            string.IsNullOrWhiteSpace(avatarName) ||
+            string.IsNullOrWhiteSpace(avatarAuthor))
+        {
+            return;
+        }
+
+        // The newest row still missing its creator is the one this switch wrote.
+        var entry = _allEntries
+            .Where(candidate => candidate.IsAvatarChange &&
+                                string.Equals(candidate.UserId, userId, StringComparison.Ordinal) &&
+                                string.Equals(
+                                    candidate.EffectiveAvatarName,
+                                    avatarName,
+                                    StringComparison.OrdinalIgnoreCase) &&
+                                string.IsNullOrWhiteSpace(candidate.AvatarAuthor))
+            .OrderByDescending(candidate => candidate.Timestamp)
+            .FirstOrDefault();
+        if (entry is null)
+        {
+            return;
+        }
+
+        entry.AvatarAuthor = avatarAuthor;
+        SaveHistory();
+        // The authorless attempt could not search a bare name, so this row has not asked yet.
+        _loggedAvatarLookups.Remove(entry.Id);
+        QueueLoggedAvatarLookup(entry, avatarName, avatarAuthor);
+    }
+
+    /// <summary>
     /// Applies a self switch read from VRChat's log and advances the self
     /// baseline, so a later /auth/user refresh for the same switch cannot add a
     /// second avatar row.
@@ -739,10 +779,12 @@ public sealed class ActivityFeedViewModel : ViewModelBase
             friend.CurrentAvatarThumbnailImageUrl,
             friend.CurrentAvatarImageUrl,
             256);
-        var nameMatches = string.Equals(
-            friend.CurrentAvatarName,
+        // VRChat's record and its log can spell one name with different punctuation or width
+        // ("!~Cassidy~!" / "ǃ~Cassidy~ǃ"). An exact comparison threw away the id, picture and
+        // creator of the avatar the player is actually wearing.
+        var nameMatches = ImageUrlHelper.AvatarNamesLikelyMatch(
             avatarName,
-            StringComparison.OrdinalIgnoreCase);
+            friend.CurrentAvatarName);
         var nameUnknown = string.IsNullOrWhiteSpace(friend.CurrentAvatarName);
         // A row that already draws a picture is not overwritten by a different one. When the
         // profile omits the avatar's name, its current avatar may be a later switch, and the
@@ -1167,10 +1209,7 @@ public sealed class ActivityFeedViewModel : ViewModelBase
                     var authorFits = AvatarAuthorFits(entry, direct);
                     var nameFits = string.IsNullOrWhiteSpace(direct.Name) ||
                                    string.IsNullOrWhiteSpace(avatarName) ||
-                                   string.Equals(
-                                       direct.Name.Trim(),
-                                       avatarName.Trim(),
-                                       StringComparison.OrdinalIgnoreCase);
+                                   ImageUrlHelper.AvatarNamesLikelyMatch(avatarName, direct.Name);
                     if (!nameFits)
                     {
                         AvatarPictureDiagnostics.Record(
@@ -2782,6 +2821,17 @@ public sealed class ActivityFeedViewModel : ViewModelBase
             if (entry.IsSelf &&
                 entry.HasAvatarName &&
                 _avatarRowLookups.Add(entry.Id + "|self"))
+            {
+                QueueLoggedAvatarLookup(entry, entry.EffectiveAvatarName, entry.AvatarAuthor);
+                continue;
+            }
+
+            // A row the log wrote a creator for is found by name and creator; a row with a
+            // name alone stays as it is, because a namesake may be somebody else's avatar.
+            // This is what fills a stored row whose creator arrived after the switch was saved.
+            if (entry.HasAvatarName &&
+                !string.IsNullOrWhiteSpace(entry.AvatarAuthor) &&
+                _avatarRowLookups.Add(entry.Id + "|author"))
             {
                 QueueLoggedAvatarLookup(entry, entry.EffectiveAvatarName, entry.AvatarAuthor);
                 continue;

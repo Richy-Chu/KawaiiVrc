@@ -102,6 +102,10 @@ public sealed class VrChatLogPlayerService
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private const int ActivityLimit = 100;
+    // VRChat writes the switch line when the download starts and the unpack line when it
+    // finishes, so the creator can arrive a few seconds or a minute later (a 68 MB avatar
+    // took five seconds in a measured log). A switch older than this is a later load.
+    private static readonly TimeSpan UnpackAuthorWindow = TimeSpan.FromMinutes(2);
 
     private readonly Func<string?> _findLatestLog;
     private readonly Func<bool> _isGameRunning;
@@ -112,6 +116,11 @@ public sealed class VrChatLogPlayerService
     // behind by another player's load must never be attached to this one.
     private readonly Dictionary<string, string> _avatarAuthorByPlayer =
         new(StringComparer.CurrentCultureIgnoreCase);
+    // The creator of an avatar this player already loaded, by player and avatar name. A
+    // switch back to an avatar VRChat still has cached writes no unpack line of its own, so
+    // only what this player's own earlier load paired can name it again.
+    private readonly Dictionary<string, string> _avatarAuthorByAvatar =
+        new(StringComparer.Ordinal);
     // VRChat writes "Unpacking Avatar (name by author)" beside the switch it belongs to. Hold
     // it until that switch line arrives, then consume it so a later player cannot reuse it.
     private string _pendingUnpackName = string.Empty;
@@ -211,6 +220,7 @@ public sealed class VrChatLogPlayerService
                 _players.Clear();
                 _avatarNames.Clear();
                 _avatarAuthorByPlayer.Clear();
+                _avatarAuthorByAvatar.Clear();
                 _pendingUnpackName = string.Empty;
                 _pendingUnpackAuthor = string.Empty;
                 _blockedNames.Clear();
@@ -230,6 +240,7 @@ public sealed class VrChatLogPlayerService
                 _players.Clear();
                 _avatarNames.Clear();
                 _avatarAuthorByPlayer.Clear();
+                _avatarAuthorByAvatar.Clear();
                 _pendingUnpackName = string.Empty;
                 _pendingUnpackAuthor = string.Empty;
                 ClearActivity();
@@ -270,6 +281,7 @@ public sealed class VrChatLogPlayerService
         _players.Clear();
         _avatarNames.Clear();
         _avatarAuthorByPlayer.Clear();
+        _avatarAuthorByAvatar.Clear();
         _pendingUnpackName = string.Empty;
         _pendingUnpackAuthor = string.Empty;
         _blockedNames.Clear();
@@ -395,6 +407,12 @@ public sealed class VrChatLogPlayerService
             var avatar = switching.Groups["avatar"].Value.Trim();
             if (player.Length > 0 && avatar.Length > 0)
             {
+                // A repeat switch to the avatar this player already wears has no unpack line
+                // of its own; the creator this player's own earlier load paired is still that
+                // avatar's creator. Only a switch to a different avatar forgets it.
+                var avatarChanged =
+                    !_avatarNames.TryGetValue(player, out var previousAvatar) ||
+                    !string.Equals(previousAvatar, avatar, StringComparison.OrdinalIgnoreCase);
                 _avatarNames[player] = avatar;
                 // A switch consumes the unpack line beside it whether the names match or
                 // not, so a stale pending author cannot reach the next player.
@@ -402,8 +420,9 @@ public sealed class VrChatLogPlayerService
                 if (author.Length > 0)
                 {
                     _avatarAuthorByPlayer[player] = author;
+                    _avatarAuthorByAvatar[AuthorKey(player, avatar)] = author;
                 }
-                else
+                else if (avatarChanged)
                 {
                     _avatarAuthorByPlayer.Remove(player);
                 }
@@ -541,7 +560,9 @@ public sealed class VrChatLogPlayerService
         // another player's public avatar.
         var author = !string.IsNullOrWhiteSpace(authorOverride)
             ? authorOverride
-            : AuthorFor(player);
+            : AuthorFor(player) is { Length: > 0 } current
+                ? current
+                : AuthorForAvatar(player, avatarName);
 
         RecordActivity(
             VrChatLogActivityKind.AvatarChanged,
@@ -564,6 +585,21 @@ public sealed class VrChatLogPlayerService
             : string.Empty;
 
     /// <summary>
+    /// The creator this player's own load of this avatar printed. A switch back to an avatar
+    /// VRChat still has cached has no unpack line, and without this the row would lose the
+    /// creator that the first load paired with it.
+    /// </summary>
+    private string AuthorForAvatar(string player, string avatarName)
+        => !string.IsNullOrWhiteSpace(player) &&
+           !string.IsNullOrWhiteSpace(avatarName) &&
+           _avatarAuthorByAvatar.TryGetValue(AuthorKey(player, avatarName), out var author)
+            ? author
+            : string.Empty;
+
+    private static string AuthorKey(string player, string avatarName)
+        => player.Trim() + "\u0001" + avatarName.Trim();
+
+    /// <summary>
     /// The switch a nearby unpack line belongs to. Only a switch of this avatar by the
     /// player who still wears it, with no author yet, and only within a few seconds can be
     /// that switch; an author from another player's older load is never attached.
@@ -576,7 +612,7 @@ public sealed class VrChatLogPlayerService
         for (var index = _activity.Count - 1; index >= 0; index--)
         {
             var row = _activity[index];
-            if (at - row.At > TimeSpan.FromSeconds(3))
+            if (at - row.At > UnpackAuthorWindow)
             {
                 return false;
             }
@@ -602,6 +638,7 @@ public sealed class VrChatLogPlayerService
 
             _activity[index] = row with { AvatarAuthor = author };
             _avatarAuthorByPlayer[row.DisplayName] = author;
+            _avatarAuthorByAvatar[AuthorKey(row.DisplayName, avatarName)] = author;
             _activitySnapshot = null;
             _activityRevision++;
             return true;

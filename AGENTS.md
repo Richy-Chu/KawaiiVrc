@@ -6,13 +6,13 @@ KawaiiVrc is a WPF app (`VrcCompanion/`, net8.0-windows10.0.19041.0) with its xu
     dotnet build VrcCompanion.Tests/VrcCompanion.Tests.csproj -c Release -v q --nologo
     dotnet test VrcCompanion.Tests/VrcCompanion.Tests.csproj -c Release --no-build --nologo
 
-A full run is 1176 tests and takes about 5 minutes. CI builds with SDK 8, while a
+A full run is 1181 tests and takes about 5 minutes. CI builds with SDK 8, while a
 newer SDK may be the local default: to check SDK 8 compatibility, write a `global.json` with
 `{"sdk":{"version":"8.0.427","rollForward":"latestPatch"}}`, build, then delete it.
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.178**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.179**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -128,6 +128,39 @@ file inline and never freed it.
 
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
+
+### What 1.0.179 changed
+
+- **VRChat prints an avatar's creator after the switch, not with it.** The client writes `Switching <player> to
+  avatar <name>` when the download starts and `Unpacking Avatar (name by author)` when it finishes. Measured in
+  the user's own log, that gap was 5 s for a 68 MB avatar and 8-101 s for others: 51 of 295 paired switches
+  were later than the 3 s `TryAttachAuthorToRecentSwitch` allowed, so the row was saved without its creator. A
+  row with a name and no creator cannot be searched (1.0.157/1.0.166), so it kept its empty picture and its card
+  said VRChat did not report the record. `UnpackAuthorWindow` is 2 minutes now, and the window is only the
+  distance to the switch: the row must still be that avatar's, by that player, with no creator.
+- **A switch back to an avatar VRChat already has loaded keeps its creator.** It writes no unpack line for it, so
+  `_avatarAuthorByAvatar` (player + avatar name) remembers what this player's own earlier load paired. Only a
+  switch to a different avatar forgets `_avatarAuthorByPlayer`; an author is never looked up by avatar name alone,
+  which is the cross-player borrow 1.0.164 removed.
+- **A creator that arrives late is given to the row already saved.** `ApplyLoggedAvatarChanges` wrote a row only
+  when the avatar *name* changed, so the later unpack line was dropped. `_lastLoggedAvatarAuthors` notices the
+  change and `ActivityFeedViewModel.ApplyLoggedAvatarAuthor` stamps the newest authorless row for that player and
+  name, saves it, and starts the name+creator lookup an on-time creator would have started.
+- **A profile that names the row's avatar fills a picture-less row.** `ResolveActivityAvatarAsync` only adopted
+  `/users/{id}` when the row's existing picture matched the profile's, which a row with no picture never can. It
+  now also adopts when the profile names the same avatar (tolerant match), and takes its picture and creator.
+- **Names are compared the way VRChat spells them.** The log's `!~Cassidy~!` and the record's `ǃ~Cassidy~ǃ` are
+  one name, and the exact comparison refused the row its own record. `ImageUrlHelper.AvatarNamesLikelyMatch` is
+  now also used where the avatar is already anchored: a record read by the row's own id
+  (`ResolveLoggedAvatarAsync`, the Activity popup), a profile naming the row's avatar
+  (`ApplyKnownLoggedAvatar`, `SetPersonAvatarImage`). Never as the only evidence that two avatars are the same.
+- **A visible row with a creator gets its lookup back.** `QueueVisibleAvatarLookups` queued only id-bearing or
+  pictured rows, so a stored name+creator row never asked. Those rows are queued once per row per session now.
+- **Tests: 1181.** `AnUnpackLineThatArrivesAfterASlowDownloadStillNamesTheSwitch`,
+  `SwitchingBackToAnAvatarThisPlayerAlreadyLoadedKeepsItsCreator`,
+  `ALateCreatorNamesTheRowThatWasSavedWithoutIt`,
+  `APunctuationOnlySpellingDifferenceStillNamesTheRowsAvatar`,
+  `AProfileThatNamesTheRowsAvatarFillsItsIdAndPicture`.
 
 ### What 1.0.178 changed
 

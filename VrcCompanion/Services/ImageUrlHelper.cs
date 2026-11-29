@@ -233,9 +233,11 @@ public static class ImageUrlHelper
     /// True when a name VRChat's log wrote names an avatar record. VRChat does not always
     /// spell them the same way: the log for the signed-in account's own upload reads
     /// "pixal-ft_uwu" while the record itself is called "pixel-ft_uwu", and an exact
-    /// comparison left that switch unresolved forever. Only the viewer's own avatars are
-    /// matched this loosely (see VrcApiClient.FindOwnAvatarAsync), where a near name cannot
-    /// hand back somebody else's avatar.
+    /// comparison left that switch unresolved forever. The same happens with punctuation and
+    /// width (the log's "!~Cassidy~!" is the record's "ǃ~Cassidy~ǃ"). This is only used where
+    /// something else already anchors the avatar - the viewer's own library, a record read by
+    /// an id the player's own record supplied, or a profile naming the row's avatar - never as
+    /// the only evidence that two avatars are the same.
     /// </summary>
     public static bool AvatarNamesLikelyMatch(string? logged, string? record)
     {
