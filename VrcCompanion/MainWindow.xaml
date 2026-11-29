@@ -3053,22 +3053,22 @@
                                                 BorderBrush="{StaticResource BorderBrush}"
                                                 BorderThickness="1"
                                                 CornerRadius="14"
-                                                Padding="18">
+                                                Padding="18"
+                                                PreviewMouseLeftButtonDown="OnReuploadDragStart"
+                                                PreviewMouseMove="OnReuploadDragMove"
+                                                PreviewMouseLeftButtonUp="OnReuploadDragEnd">
                                             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                                                 <StackPanel>
-                                                    <!-- A real drag handle, because this window is moved around while the reader works. -->
+                                                    <!-- The whole card drags; this heading only says so. -->
                                                     <Grid>
                                                         <Grid.ColumnDefinitions>
                                                             <ColumnDefinition Width="*" />
                                                             <ColumnDefinition Width="Auto" />
                                                         </Grid.ColumnDefinitions>
                                                         <StackPanel Background="Transparent"
-                                                                    Cursor="SizeAll"
-                                                                    MouseLeftButtonDown="OnReuploadDragStart"
-                                                                    MouseMove="OnReuploadDragMove"
-                                                                    MouseLeftButtonUp="OnReuploadDragEnd">
+                                                                    Cursor="SizeAll">
                                                             <TextBlock Text="Restore your avatars" Style="{StaticResource SectionTitle}" />
-                                                            <TextBlock Text="Drag this title to move the window"
+                                                            <TextBlock Text="Drag anywhere on this window to move it"
                                                                        Style="{StaticResource MutedText}"
                                                                        FontSize="9.5"
                                                                        Margin="0,1,0,0" />

@@ -4147,35 +4147,10 @@ public sealed class VrcApiClient : IDisposable
 
         using var document = JsonDocument.Parse(body);
 
-        // The answer is the version this call created, but a response can also wrap it in a
-        // versions array. Reading the wrapper as the version found no category and assumed
-        // "simple", which VRChat answers with 400 for the files it classifies as multipart.
-        var root = document.RootElement;
-        if (root.TryGetProperty("versions", out var versions) &&
-            versions.ValueKind == JsonValueKind.Array &&
-            versions.GetArrayLength() > 0)
-        {
-            root = versions[0];
-        }
-
-        var version = root.TryGetProperty("version", out var versionElement) && versionElement.TryGetInt32(out var parsed)
-            ? parsed
-            : 1;
-
-        static string Category(JsonElement root, string name)
-        {
-            if (root.TryGetProperty(name, out var part) &&
-                part.ValueKind == JsonValueKind.Object &&
-                part.TryGetProperty("category", out var category) &&
-                category.ValueKind == JsonValueKind.String)
-            {
-                return category.GetString() ?? "simple";
-            }
-
-            return "simple";
-        }
-
-        return new FileVersionInfo(version, Category(root, "file"), Category(root, "signature"));
+        // The answer is the whole file: version 0 is the record's creation entry, the upload
+        // belongs to the highest version, and only that one can be started.
+        var (version, fileCategory, signatureCategory) = VrcFileUpload.LatestVersion(document.RootElement);
+        return new FileVersionInfo(version, fileCategory, signatureCategory);
     }
 
     /// <summary>Uploads one part of a file version: the data itself, or its signature.</summary>

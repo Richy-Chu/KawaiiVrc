@@ -189,6 +189,60 @@ public sealed class AvatarBundleRestoreTests
     }
 
     [Fact]
+    public void TheUploadTargetsTheLatestVersionNotTheFilesCreationEntry()
+    {
+        // POST file/{id} answers with the whole file: version 0 is the record's own creation
+        // entry, and starting an upload there is refused with "latest version ... : 0, 1".
+        const string answer = """
+        {
+          "id": "file_one",
+          "versions": [
+            { "created_at": "2019-08-15T11:04:37.910Z", "status": "complete", "version": 0 },
+            { "version": 1, "status": "waiting",
+              "file": { "category": "multipart" },
+              "signature": { "category": "simple" } }
+          ]
+        }
+        """;
+
+        using var document = JsonDocument.Parse(answer);
+        var (version, fileCategory, signatureCategory) = VrcFileUpload.LatestVersion(document.RootElement);
+
+        Assert.Equal(1, version);
+        Assert.Equal("multipart", fileCategory);
+        Assert.Equal("simple", signatureCategory);
+    }
+
+    [Fact]
+    public void ABareVersionAnswerIsReadAsItStands()
+    {
+        using var document = JsonDocument.Parse(
+            "{ \"version\": 2, \"file\": { \"category\": \"simple\" }, \"signature\": { \"category\": \"simple\" } }");
+
+        var (version, fileCategory, signatureCategory) = VrcFileUpload.LatestVersion(document.RootElement);
+
+        Assert.Equal(2, version);
+        Assert.Equal("simple", fileCategory);
+        Assert.Equal("simple", signatureCategory);
+    }
+
+    [Fact]
+    public void TheHighestVersionWinsWhateverOrderTheAnswerLists()
+    {
+        using var document = JsonDocument.Parse("""
+        { "versions": [
+            { "version": 2, "file": { "category": "multipart" } },
+            { "version": 1, "file": { "category": "simple" } }
+        ] }
+        """);
+
+        var (version, fileCategory, _) = VrcFileUpload.LatestVersion(document.RootElement);
+
+        Assert.Equal(2, version);
+        Assert.Equal("multipart", fileCategory);
+    }
+
+    [Fact]
     public void ANameTooLongForVrchatIsCappedWithoutBreakingAnEmoji()
     {
         var name = string.Concat(Enumerable.Repeat("neko ", 20)) + "✨";

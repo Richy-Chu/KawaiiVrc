@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -1476,8 +1477,9 @@ public partial class MainWindow : Window
     }
 
     // The restore helper is a popup so it can sit beside the window, but a popup has no
-    // title bar. These handlers turn its heading into one, so it can be moved out of the
-    // way instead of covering the list it is restoring from.
+    // title bar. These handlers make the whole card a drag handle: moving it from its
+    // heading alone meant scrolling back to the top first, which is exactly what a reader
+    // moves the popup to avoid. Controls keep their own mouse input (IsInteractiveControl).
     private Point _reuploadDragFrom;
 
     private void OnReuploadDragStart(object sender, MouseButtonEventArgs e)
@@ -1487,9 +1489,30 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (e.OriginalSource is DependencyObject source && IsInteractiveControl(source))
+        {
+            return;
+        }
+
         _reuploadDragFrom = e.GetPosition(this);
         element.CaptureMouse();
         e.Handled = true;
+    }
+
+    /// <summary>Whether a press landed inside a control that needs its own mouse input.</summary>
+    private static bool IsInteractiveControl(DependencyObject source)
+    {
+        for (var node = source; node is not null; node = VisualTreeHelper.GetParent(node))
+        {
+            // PasswordBox is named in full: this window has a field of that name.
+            if (node is ButtonBase or TextBoxBase or ComboBox or ScrollBar or Thumb
+                or System.Windows.Controls.PasswordBox)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private void OnReuploadDragMove(object sender, MouseEventArgs e)

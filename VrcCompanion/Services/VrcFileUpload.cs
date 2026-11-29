@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Text.Json;
 
 namespace VrcCompanion.Services;
 
@@ -195,6 +196,68 @@ public static class VrcFileUpload
         }
 
         return payload;
+    }
+
+    /// <summary>
+    /// The version an upload has to target out of a create-version answer. VRChat answers
+    /// with the whole file, whose version 0 is the record's own creation entry; only the
+    /// highest version can be uploaded to, and starting anywhere else answers 400
+    /// "Cannot start an upload against anything but the latest version of this file".
+    /// A bare version object (no <c>versions</c> array) is read as it stands.
+    /// </summary>
+    public static (int Version, string FileCategory, string SignatureCategory) LatestVersion(JsonElement answer)
+    {
+        var root = answer;
+        if (answer.ValueKind == JsonValueKind.Object &&
+            answer.TryGetProperty("versions", out var versions) &&
+            versions.ValueKind == JsonValueKind.Array)
+        {
+            var latest = -1;
+            foreach (var entry in versions.EnumerateArray())
+            {
+                if (entry.ValueKind != JsonValueKind.Object)
+                {
+                    continue;
+                }
+
+                var number = entry.TryGetProperty("version", out var value) && value.TryGetInt32(out var parsed)
+                    ? parsed
+                    : -1;
+                if (number > latest)
+                {
+                    latest = number;
+                    root = entry;
+                }
+            }
+        }
+
+        var version = root.ValueKind == JsonValueKind.Object &&
+                      root.TryGetProperty("version", out var versionElement) &&
+                      versionElement.TryGetInt32(out var versionNumber)
+            ? versionNumber
+            : 1;
+
+        // Version 0 only ever holds the file's creation entry; the data lives at 1 and up.
+        if (version < 1)
+        {
+            version = 1;
+        }
+
+        static string Category(JsonElement element, string name)
+        {
+            if (element.ValueKind == JsonValueKind.Object &&
+                element.TryGetProperty(name, out var part) &&
+                part.ValueKind == JsonValueKind.Object &&
+                part.TryGetProperty("category", out var category) &&
+                category.ValueKind == JsonValueKind.String)
+            {
+                return category.GetString() ?? "simple";
+            }
+
+            return "simple";
+        }
+
+        return (version, Category(root, "file"), Category(root, "signature"));
     }
 
     /// <summary>The body of <c>POST avatars</c> for a bundle that is already uploaded.</summary>
