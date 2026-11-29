@@ -189,6 +189,73 @@ public sealed class AvatarBundleRestoreTests
     }
 
     [Fact]
+    public async Task ASavedBackupIsListedForRestoreWithoutAnAccountSession()
+    {
+        // The account may never be signed in again; the folder is what a restore reads.
+        var accountId = "usr_list_" + Guid.NewGuid().ToString("N");
+        try
+        {
+            var backup = await AvatarBackupService.SaveAsync(
+                accountId,
+                new[] { new Avatar { Id = "avtr_list", Name = "Neko" } },
+                accountName: "chebe");
+
+            var path = AvatarBackupService.BundlePathFor(
+                accountId, "avtr_list", VrcFileUpload.PcPlatform, "Neko", "chebe");
+            await File.WriteAllBytesAsync(path, new byte[8]);
+            AvatarBackupService.SetBundle(backup, "avtr_list", path, VrcFileUpload.PcPlatform, "2022.3.22f1");
+
+            var listed = AvatarBackupService.ListBackups()
+                .Single(item => item.AccountId == accountId);
+
+            Assert.Equal("chebe", listed.DisplayName);
+            Assert.Equal(1, listed.AvatarCount);
+            Assert.Equal(1, listed.BundleCount);
+        }
+        finally
+        {
+            var folder = AvatarBackupService.FolderFor(accountId);
+            if (Directory.Exists(folder))
+            {
+                Directory.Delete(folder, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void AnUnreadableBackupFolderDoesNotHideTheOthers()
+    {
+        var good = "usr_good_" + Guid.NewGuid().ToString("N");
+        var broken = "usr_broken_" + Guid.NewGuid().ToString("N");
+        try
+        {
+            Directory.CreateDirectory(AvatarBackupService.FolderFor(good));
+            File.WriteAllText(
+                Path.Combine(AvatarBackupService.FolderFor(good), "index.json"),
+                $"{{\"accountId\":\"{good}\",\"accountName\":\"Good\",\"avatars\":[{{\"id\":\"avtr_a\",\"bundleFile\":\"a.vrca\"}}]}}");
+            Directory.CreateDirectory(AvatarBackupService.FolderFor(broken));
+            File.WriteAllText(Path.Combine(AvatarBackupService.FolderFor(broken), "index.json"), "{not json");
+
+            var listed = AvatarBackupService.ListBackups();
+
+            Assert.Contains(listed, item =>
+                item.AccountId == good && item.AvatarCount == 1 && item.BundleCount == 1);
+            Assert.DoesNotContain(listed, item => item.AccountId == broken);
+        }
+        finally
+        {
+            foreach (var accountId in new[] { good, broken })
+            {
+                var folder = AvatarBackupService.FolderFor(accountId);
+                if (Directory.Exists(folder))
+                {
+                    Directory.Delete(folder, recursive: true);
+                }
+            }
+        }
+    }
+
+    [Fact]
     public async Task BackingUpAgainKeepsTheBundlesAlreadySaved()
     {
         var accountId = "usr_keep_" + Guid.NewGuid().ToString("N");

@@ -203,6 +203,100 @@ public static class AvatarBackupService
         return cleaned;
     }
 
+    /// <summary>One account's saved backup, as the restore helper lists it.</summary>
+    public sealed record SavedAvatarBackup(
+        string AccountId,
+        string AccountName,
+        int AvatarCount,
+        int BundleCount,
+        DateTimeOffset SavedAt)
+    {
+        public string DisplayName => string.IsNullOrWhiteSpace(AccountName) ? AccountId : AccountName;
+    }
+
+    /// <summary>
+    /// Every account backup on this computer, newest first. Only each folder's index is
+    /// read - never a picture or a bundle - so listing is one small file per account.
+    ///
+    /// A backup outlives its session: an account that can no longer be signed in to is
+    /// still here, which is exactly what a restore onto a different account needs.
+    /// </summary>
+    public static IReadOnlyList<SavedAvatarBackup> ListBackups()
+    {
+        var root = RootFolder;
+        if (!Directory.Exists(root))
+        {
+            return Array.Empty<SavedAvatarBackup>();
+        }
+
+        var found = new List<SavedAvatarBackup>();
+        try
+        {
+            foreach (var folder in Directory.EnumerateDirectories(root))
+            {
+                var file = Path.Combine(folder, IndexName);
+                if (!File.Exists(file))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    using var document = JsonDocument.Parse(File.ReadAllText(file));
+                    var index = document.RootElement;
+                    if (index.ValueKind != JsonValueKind.Object)
+                    {
+                        continue;
+                    }
+
+                    var accountId = index.TryGetProperty("accountId", out var id) ? id.GetString() : null;
+                    if (string.IsNullOrWhiteSpace(accountId))
+                    {
+                        // A hand-copied folder still restores: its name is the account id.
+                        accountId = Path.GetFileName(folder);
+                    }
+
+                    var accountName = index.TryGetProperty("accountName", out var name) ? name.GetString() : null;
+                    var savedAt = index.TryGetProperty("savedAt", out var saved) && saved.TryGetDateTimeOffset(out var when)
+                        ? when
+                        : DateTimeOffset.MinValue;
+
+                    var avatars = 0;
+                    var bundles = 0;
+                    if (index.TryGetProperty("avatars", out var array) && array.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var avatar in array.EnumerateArray())
+                        {
+                            avatars++;
+                            if (avatar.ValueKind == JsonValueKind.Object &&
+                                ((avatar.TryGetProperty("bundleFile", out var pc) && !string.IsNullOrWhiteSpace(pc.GetString())) ||
+                                 (avatar.TryGetProperty("questBundleFile", out var quest) && !string.IsNullOrWhiteSpace(quest.GetString()))))
+                            {
+                                bundles++;
+                            }
+                        }
+                    }
+
+                    found.Add(new SavedAvatarBackup(accountId!, accountName ?? string.Empty, avatars, bundles, savedAt));
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+                {
+                    // One unreadable folder must not hide the others.
+                    Debug.WriteLine($"avatar backup list {folder}: {ex.Message}");
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Debug.WriteLine($"avatar backup list: {ex.Message}");
+        }
+
+        return found
+            .OrderByDescending(backup => backup.SavedAt)
+            .ThenBy(backup => backup.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
     public static UploadedAvatarBackup? Load(string accountId)
     {
         var file = Path.Combine(FolderFor(accountId), IndexName);

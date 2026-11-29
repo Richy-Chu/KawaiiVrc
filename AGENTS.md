@@ -6,13 +6,13 @@ KawaiiVrc is a WPF app (`VrcCompanion/`, net8.0-windows10.0.19041.0) with its xu
     dotnet build VrcCompanion.Tests/VrcCompanion.Tests.csproj -c Release -v q --nologo
     dotnet test VrcCompanion.Tests/VrcCompanion.Tests.csproj -c Release --no-build --nologo
 
-A full run is 1227 tests and takes about 5 minutes. CI builds with SDK 8, while a
+A full run is 1292 tests and takes about 6 minutes. CI builds with SDK 8, while a
 newer SDK may be the local default: to check SDK 8 compatibility, write a `global.json` with
 `{"sdk":{"version":"8.0.427","rollForward":"latestPatch"}}`, build, then delete it.
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.187**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.188**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -129,6 +129,27 @@ file inline and never freed it.
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
 
+### What 1.0.188 changed
+
+- **A restore has two independent choices: where the backup came from, and which account gets it.**
+  This is the Kawaii Studio flow (the exe's "① RESTORE FROM (backup)" / "② INTO (VRChat account)"):
+  losing an account must not lose its avatars, so any saved backup has to restore onto any account.
+  `AvatarBackupService.ListBackups` reads each folder's `index.json` (never a picture or a bundle)
+  and returns `SavedAvatarBackup` rows, so an account that can no longer be signed in to still
+  appears. `ReuploadSources` is that list and `ReuploadSource` loads its index locally;
+  `ReuploadDestinations` is the app's saved sessions with the signed-in one first, and
+  `ReuploadTarget` is only the destination. `ReuploadAccountMatches` now means exactly "the chosen
+  destination is the signed-in session", never "same account as the backup"; `ShowReuploadSignIn`
+  shows the sign-in shortcut only when it would change something. `EnsureReuploadBackupLoaded`
+  restores the *selected* source (falling back to the signed-in account), so **Restore all saved
+  avatars** pressed straight from the Data page also works cross-account. `BackupFavoritesAsync`
+  still writes only the signed-in account's own folder, and `ShowBackupForAccount` selects only a
+  row the picker is actually showing. **Do not tie the source back to the session:** that is what
+  made the helper show "Nothing is saved for this account yet" for the one account that needed the
+  restore.
+- **Tests: 1292.** `AvatarBundleRestoreTests` adds a saved backup listed without an account
+  session, and one unreadable backup folder not hiding the others.
+
 ### What 1.0.187 changed
 
 - **A bundle backup runs with a position, a per-avatar line and a cancel.**
@@ -166,9 +187,10 @@ file inline and never freed it.
   "rate limited" line only appears when nothing has ever loaded.
 - **The helper is a draggable, three-step window.** `ReuploadOffsetX/Y` are bound to the popup's
   offsets and `MainWindow`'s `OnReuploadDragStart/Move/End` move it from the title bar. The
-  optional parts sit behind `ShowReuploadAdvanced`. It no longer fires the whole own-avatar
+  optional parts sit behind   `ShowReuploadAdvanced`. It no longer fires the whole own-avatar
   request on open (that was another 500-avatar download), and `ReloadReuploadBackup` runs from
   `ApplySwitchedAccount`, so a switch shows that account's own backup.
+
 - **Friends can be put back.** `RestoreFriendsCommand` reads a friend backup and sends a friend
   request (1.2 s apart, stopping on 429) for everyone not already a friend - the closest VRChat
   API comes to restoring a friend list. `CancelFriendsRestoreCommand` cancels the run through

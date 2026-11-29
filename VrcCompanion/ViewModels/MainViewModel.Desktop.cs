@@ -2045,12 +2045,16 @@ public sealed partial class MainViewModel
     /// <summary>The uploaded avatars on disk, walked one at a time by the re-upload popup.</summary>
     public ObservableCollection<UploadedAvatarItem> ReuploadItems { get; } = new();
 
-    /// <summary>Accounts a re-upload can be aimed at; the app's own saved sessions.</summary>
-    public ObservableCollection<ReuploadAccountOption> ReuploadAccounts { get; } = new();
+    /// <summary>Every backup on this computer: the "restore from" picker.</summary>
+    public ObservableCollection<ReuploadAccountOption> ReuploadSources { get; } = new();
+
+    /// <summary>Accounts a restore can be aimed at: the app's own saved sessions.</summary>
+    public ObservableCollection<ReuploadAccountOption> ReuploadDestinations { get; } = new();
 
     private UploadedAvatarBackup? _reuploadBackup;
     private int _reuploadIndex;
     private bool _isReuploadOpen;
+    private ReuploadAccountOption? _reuploadSource;
     private ReuploadAccountOption? _reuploadTarget;
 
     public bool IsReuploadOpen
@@ -2058,6 +2062,33 @@ public sealed partial class MainViewModel
         get => _isReuploadOpen;
         private set => SetProperty(ref _isReuploadOpen, value);
     }
+
+    /// <summary>
+    /// The backup on screen. It can belong to any account this computer has a backup of,
+    /// including one that can no longer be signed in to: the restore puts it back on the
+    /// account chosen in <see cref="ReuploadTarget"/>, which is how the avatars of a lost
+    /// account come back on a new or different one.
+    /// </summary>
+    public ReuploadAccountOption? ReuploadSource
+    {
+        get => _reuploadSource;
+        set
+        {
+            if (SetProperty(ref _reuploadSource, value))
+            {
+                LoadReuploadBackupForSource();
+            }
+        }
+    }
+
+    public bool HasReuploadBackups => ReuploadSources.Count > 0;
+
+    /// <summary>Which backup is shown, in one line, and why it is still usable.</summary>
+    public string ReuploadSourceText => ReuploadSources.Count == 0
+        ? "This computer has no avatar backup yet. Sign in as an account you still have and back it up once; the backup stays here even if you lose that account."
+        : ReuploadSource is null
+            ? "Choose which saved backup to restore."
+            : $"From {ReuploadSource.DisplayName}'s backup. Its files are on this computer, so restoring it needs nothing from that account.";
 
     public int ReuploadIndex
     {
@@ -2101,7 +2132,7 @@ public sealed partial class MainViewModel
         {
             if (_reuploadBackup is null)
             {
-                return "Back up your uploaded avatars first; that saves each name and picture here.";
+                return "Back up an account's uploaded avatars first; that saves each name and picture here, and it stays after that account is gone.";
             }
 
             var done = _reuploadBackup.Avatars.Count(item => item.Reuploaded);
@@ -2116,12 +2147,15 @@ public sealed partial class MainViewModel
         {
             if (_reuploadBackup is null || _reuploadBackup.Avatars.Count == 0)
             {
-                return "Nothing is saved for this account yet.";
+                return "Nothing is saved in this backup.";
             }
 
+            var from = string.IsNullOrWhiteSpace(_reuploadBackup.AccountName)
+                ? "This backup"
+                : $"{_reuploadBackup.AccountName}'s backup";
             var both = _reuploadBackup.BothPlatformCount;
             var bundles = _reuploadBackup.BundleCount;
-            return $"{_reuploadBackup.Avatars.Count:N0} avatar(s) saved · {bundles:N0} with a bundle" +
+            return $"{from}: {_reuploadBackup.Avatars.Count:N0} avatar(s) saved · {bundles:N0} with a bundle" +
                    (both > 0 ? $" · {both:N0} on both PC and Quest" : string.Empty) +
                    $" · saved {_reuploadBackup.SavedAt.LocalDateTime:g}";
         }
@@ -2133,9 +2167,12 @@ public sealed partial class MainViewModel
         get
         {
             var count = _reuploadBackup?.Favorites.Count ?? 0;
+            var from = string.IsNullOrWhiteSpace(_reuploadBackup?.AccountName)
+                ? "this backup"
+                : $"{_reuploadBackup!.AccountName}'s backup";
             return count == 0
-                ? "No favourite avatars saved for this account yet."
-                : $"{count:N0} favourite avatar(s) saved - they can be restored on any account that is signed in.";
+                ? $"No favourite avatars saved in {from} yet."
+                : $"{count:N0} favourite avatar(s) in {from} - a restore adds them to whichever account is signed in.";
         }
     }
 
@@ -2143,7 +2180,7 @@ public sealed partial class MainViewModel
     /// This popup is a restore, not a Unity checklist: it keeps each avatar's name, picture
     /// and bundle on this computer, and puts them back on whichever account is signed in.
     /// </summary>
-    public string ReuploadNote => "Everything a restore needs is saved on this computer: the name, the picture and the avatar's own bundle. Sign in to the account that should get it, then press Restore. Nothing here touches the account the backup came from.";
+    public string ReuploadNote => "A backup stays on this computer, so it can be restored onto any VRChat account you can sign in to - a different account, or a brand-new one if the old account is gone. Pick which backup it comes from, pick the account that should get it, then restore. Each avatar is created as a new one; nothing on that account is replaced.";
 
     /// <summary>The account's own avatars, as targets for a restored picture/name.</summary>
     public ObservableCollection<ReuploadTargetAvatar> ReuploadTargetAvatars { get; } = new();
@@ -2269,7 +2306,9 @@ public sealed partial class MainViewModel
 
         if (!ReuploadAccountMatches)
         {
-            ReuploadUploadStatus = $"Switch to {ReuploadTarget?.DisplayName} first: VRChat only lets the owning account change an avatar.";
+            ReuploadUploadStatus = ReuploadTarget is null
+                ? "Sign in first: a picture can only be changed by the account that owns the avatar."
+                : $"Sign in as {ReuploadTarget.DisplayName} first: VRChat only lets the owning account change an avatar.";
             return;
         }
 
@@ -2432,7 +2471,9 @@ public sealed partial class MainViewModel
         ReuploadBundlePath = dialog.FileName;
         ReuploadBundleStatus = ReuploadAccountMatches
             ? "Ready. The bundle is uploaded to the signed-in account and becomes a new avatar."
-            : $"Switch to {ReuploadTarget?.DisplayName} before uploading: the avatar is created on the signed-in account.";
+            : ReuploadTarget is null
+                ? "Sign in first: the avatar is created on the signed-in account."
+                : $"Sign in as {ReuploadTarget.DisplayName} before uploading: the avatar is created on the signed-in account.";
     }
 
     private void CancelBundleUpload()
@@ -2608,10 +2649,11 @@ public sealed partial class MainViewModel
         }
         catch (VrcApiException ex)
         {
+            var owner = _reuploadBackup is { AccountName.Length: > 0 } source ? source.AccountName : "its owner";
             ReuploadBundleStatus = ex.StatusCode switch
             {
                 401 => "The session expired. Sign in again as the account that owns this avatar.",
-                403 or 404 => "VRChat only serves an avatar's bundle to the account that owns it.",
+                403 or 404 => $"VRChat only serves an avatar's bundle to the account that owns it. Sign in as {owner} to save this one - every bundle already saved can still be restored.",
                 _ => $"The bundle was not saved ({ex.StatusCode}): {ex.Message}"
             };
         }
@@ -2634,13 +2676,15 @@ public sealed partial class MainViewModel
         EnsureReuploadBackupLoaded();
         if (_reuploadBackup is null)
         {
-            BackupStatusText = "Run “Back up uploaded avatars” first: the bundles it saves are what this restores.";
+            BackupStatusText = "Run “Back up uploaded avatars” first: the bundles it saves are what this restores, and they stay after that account is gone.";
             return;
         }
 
         if (!ReuploadAccountMatches)
         {
-            BackupStatusText = $"Switch to {ReuploadTarget?.DisplayName} first: avatars are created on the signed-in account.";
+            BackupStatusText = ReuploadTarget is null
+                ? "Sign in first: avatars are created on the signed-in account."
+                : $"Sign in as {ReuploadTarget.DisplayName} first: avatars are created on the signed-in account.";
             return;
         }
 
@@ -2718,9 +2762,12 @@ public sealed partial class MainViewModel
 
             RefreshReuploadItems();
             var both = bothPlatforms > 0 ? $" {bothPlatforms:N0} of them on both PC and Quest at once." : string.Empty;
+            var from = string.IsNullOrWhiteSpace(_reuploadBackup.AccountName)
+                ? "the saved backup"
+                : $"{_reuploadBackup.AccountName}'s backup";
             BackupStatusText = failed == 0
-                ? $"Restored {restored:N0} avatar(s) onto {CurrentUser?.DisplayName}.{both}"
-                : $"Restored {restored:N0} of {pending.Count:N0} avatar(s); {failed:N0} failed. {ReuploadBundleStatus}";
+                ? $"Restored {restored:N0} avatar(s) from {from} onto {CurrentUser?.DisplayName}.{both}"
+                : $"Restored {restored:N0} of {pending.Count:N0} avatar(s) from {from}; {failed:N0} failed. {ReuploadBundleStatus}";
         }
         catch (OperationCanceledException)
         {
@@ -2748,7 +2795,9 @@ public sealed partial class MainViewModel
 
         if (!ReuploadAccountMatches)
         {
-            ReuploadBundleStatus = $"Switch to {ReuploadTarget?.DisplayName} first: the avatar is created on the signed-in account.";
+            ReuploadBundleStatus = ReuploadTarget is null
+                ? "Sign in first: the avatar is created on the signed-in account."
+                : $"Sign in as {ReuploadTarget.DisplayName} first: the avatar is created on the signed-in account.";
             return;
         }
 
@@ -2856,6 +2905,7 @@ public sealed partial class MainViewModel
         set => SetProperty(ref _showReuploadAdvanced, value);
     }
 
+    /// <summary>The account a restore is created on: whoever is picked here must be signed in.</summary>
     public ReuploadAccountOption? ReuploadTarget
     {
         get => _reuploadTarget;
@@ -2865,23 +2915,35 @@ public sealed partial class MainViewModel
             {
                 OnPropertyChanged(nameof(ReuploadTargetText));
                 OnPropertyChanged(nameof(ReuploadAccountMatches));
+                OnPropertyChanged(nameof(ShowReuploadSignIn));
                 OnPropertyChanged(nameof(CanApplyAvatarUpload));
+                OnPropertyChanged(nameof(CanUploadBundle));
                 ApplyAvatarUploadCommand.RaiseCanExecuteChanged();
+                UploadBundleAsAvatarCommand.RaiseCanExecuteChanged();
             }
         }
     }
 
     public string ReuploadTargetText => ReuploadTarget is null
-        ? "No saved account to aim at."
+        ? "No account to restore into yet. Sign in, and it is listed here."
         : ReuploadAccountMatches
-            ? $"Uploading as {ReuploadTarget.DisplayName}."
-            : $"You are signed in as {CurrentUser?.DisplayName ?? "another account"}. Switch to {ReuploadTarget.DisplayName} before uploading.";
+            ? $"Restoring into {ReuploadTarget.DisplayName}, the account that is signed in."
+            : CurrentUser is null
+                ? $"Sign in to {ReuploadTarget.DisplayName} to restore into it: avatars are created on the signed-in account."
+                : $"You are signed in as {CurrentUser.DisplayName}. Sign in to {ReuploadTarget.DisplayName} to restore into it.";
 
-    /// <summary>An avatar picture can only be written by the account that owns it.</summary>
+    /// <summary>
+    /// A restore writes to the session that is signed in, so the account picked as the
+    /// destination has to be that one. The backup it came from does not have to match:
+    /// any saved account's backup restores onto any account.
+    /// </summary>
     public bool ReuploadAccountMatches =>
-        ReuploadTarget is null ||
-        CurrentUser is null ||
+        ReuploadTarget is not null &&
+        CurrentUser is not null &&
         string.Equals(ReuploadTarget.AccountId, CurrentUser.Id, StringComparison.Ordinal);
+
+    /// <summary>The "sign in as this account" shortcut, only when it would change anything.</summary>
+    public bool ShowReuploadSignIn => ReuploadTarget is not null && !ReuploadAccountMatches;
 
     public AsyncRelayCommand BackupFriendsCommand { get; private set; } = null!;
     public AsyncRelayCommand RestoreFriendsCommand { get; private set; } = null!;
@@ -3316,6 +3378,10 @@ public sealed partial class MainViewModel
             _reuploadBackup = backup;
             RefreshReuploadItems();
 
+            // The helper is now showing this account's backup, not whatever was selected
+            // before the run started.
+            ShowBackupForAccount(accountId);
+
             var jobs = BundleJobs(backup, avatars, accountName);
             var saved = 0;
             var refused = 0;
@@ -3434,6 +3500,9 @@ public sealed partial class MainViewModel
             _avatarBackup?.Dispose();
             _avatarBackup = null;
             IsAvatarBackupRunning = false;
+            // Bundle counts in the "restore from" list come from the index, which has
+            // just been written.
+            RefreshReuploadAccounts();
             RefreshReuploadItems();
         }
     }
@@ -3507,22 +3576,25 @@ public sealed partial class MainViewModel
         }
 
         var accountId = CurrentUser.Id;
-        if (_reuploadBackup is null ||
-            !string.Equals(_reuploadBackup.AccountId, accountId, StringComparison.Ordinal))
+        var own = AvatarBackupService.Load(accountId) ?? new UploadedAvatarBackup
         {
-            _reuploadBackup = AvatarBackupService.Load(accountId) ?? new UploadedAvatarBackup
-            {
-                AccountId = accountId,
-                AccountName = CurrentUser.DisplayName ?? string.Empty
-            };
-        }
+            AccountId = accountId,
+            AccountName = CurrentUser.DisplayName ?? string.Empty
+        };
 
         IsAvatarBackupRunning = true;
         AvatarBackupProgressText = "Saving your favourite avatars…";
         try
         {
-            var saved = await AvatarBackupService.SaveFavoritesAsync(_reuploadBackup, favorites).ConfigureAwait(true);
-            RefreshReuploadItems();
+            // Saved into the signed-in account's own folder; the helper stays on whichever
+            // backup was being read, unless that is this one.
+            var saved = await AvatarBackupService.SaveFavoritesAsync(own, favorites).ConfigureAwait(true);
+            RefreshReuploadAccounts();
+            if (string.Equals(_reuploadBackup?.AccountId, accountId, StringComparison.Ordinal))
+            {
+                LoadReuploadBackupForSource();
+            }
+
             OnPropertyChanged(nameof(ReuploadFavoritesText));
             BackupStatusText = $"Backed up {saved:N0} favourite avatar(s) with their names and pictures. They can be restored on any account.";
             AvatarBackupProgressText = $"{saved:N0} favourite avatar(s) saved.";
@@ -3550,7 +3622,10 @@ public sealed partial class MainViewModel
         EnsureReuploadBackupLoaded();
         if (_reuploadBackup is null || _reuploadBackup.Favorites.Count == 0)
         {
-            BackupStatusText = "This account's backup has no favourite avatars saved. Back up your favourites first.";
+            var from = string.IsNullOrWhiteSpace(_reuploadBackup?.AccountName)
+                ? "This backup has"
+                : $"{_reuploadBackup!.AccountName}'s backup has";
+            BackupStatusText = $"{from} no favourite avatars saved. Back up your favourites first.";
             return;
         }
 
@@ -3633,24 +3708,54 @@ public sealed partial class MainViewModel
     }
 
     /// <summary>
-    /// Reads the saved library of whichever account is signed in now. Called on open and
-    /// after an account switch, so a restore never shows the previous account's folder.
+    /// Refreshes both pickers and the index of the chosen backup. Called on open and after
+    /// an account switch: a switch changes which account a restore can go into, not which
+    /// backup is being read, so the chosen backup keeps its place.
     /// </summary>
     public void ReloadReuploadBackup()
     {
         RefreshReuploadAccounts();
-        var accountId = CurrentUser?.Id ?? string.Empty;
-        _reuploadBackup = string.IsNullOrWhiteSpace(accountId) ? null : AvatarBackupService.Load(accountId);
-        RefreshReuploadItems();
-        RestoreAllBundlesCommand.RaiseCanExecuteChanged();
-        OnPropertyChanged(nameof(ReuploadTargetText));
-        OnPropertyChanged(nameof(ReuploadFavoritesText));
+        LoadReuploadBackupForSource();
         BackupFavoritesCommand.RaiseCanExecuteChanged();
         RestoreSavedFavoritesCommand.RaiseCanExecuteChanged();
         if (IsReuploadOpen && ReuploadTargetAvatars.Count == 0)
         {
             ReuploadUploadStatus = "Load your avatars only if you want to put a picture back on one you already have. Restoring a saved avatar makes a new one.";
         }
+    }
+
+    /// <summary>
+    /// Reads the chosen backup's index. Nothing is fetched from VRChat here, so moving
+    /// between the backups this computer holds costs one small file and never touches the
+    /// rate limit.
+    /// </summary>
+    private void LoadReuploadBackupForSource()
+    {
+        var accountId = _reuploadSource?.AccountId;
+        _reuploadBackup = string.IsNullOrWhiteSpace(accountId) ? null : AvatarBackupService.Load(accountId);
+        // RefreshReuploadItems raises the summary, favourites and item text.
+        RefreshReuploadItems();
+        OnPropertyChanged(nameof(ReuploadSourceText));
+    }
+
+    /// <summary>
+    /// After a backup run this computer now holds that account's folder, so the helper moves
+    /// to it. Only a row that is actually in the list is selected: a picker pointing at an
+    /// entry it is not showing would read as nothing chosen.
+    /// </summary>
+    private void ShowBackupForAccount(string accountId)
+    {
+        RefreshReuploadAccounts();
+        var source = ReuploadSources.FirstOrDefault(candidate =>
+            string.Equals(candidate.AccountId, accountId, StringComparison.Ordinal));
+        if (source is null)
+        {
+            return;
+        }
+
+        _reuploadSource = source;
+        OnPropertyChanged(nameof(ReuploadSource));
+        OnPropertyChanged(nameof(ReuploadSourceText));
     }
 
     /// <summary>Keeps the restore target on the avatar the checklist is showing.</summary>
@@ -3668,35 +3773,85 @@ public sealed partial class MainViewModel
         ApplyAvatarUploadCommand.RaiseCanExecuteChanged();
     }
 
+    /// <summary>
+    /// Fills the two pickers. "From" is every backup folder on this computer - whether or
+    /// not that account can still be signed in to - and "Into" is the accounts this app can
+    /// sign in to. The current choices are kept when they are still listed, so an unrelated
+    /// refresh never moves the reader off the restore they are setting up.
+    /// </summary>
     private void RefreshReuploadAccounts()
     {
-        ReuploadAccounts.Clear();
-        var accounts = MultiAccountViewModel?.Accounts;
-        if (accounts is not null)
+        var chosenSource = _reuploadSource?.AccountId;
+        ReuploadSources.Clear();
+        foreach (var saved in AvatarBackupService.ListBackups())
+        {
+            ReuploadSources.Add(new ReuploadAccountOption(
+                saved.AccountId, saved.DisplayName, saved.AvatarCount, saved.BundleCount));
+        }
+
+        var chosenTarget = _reuploadTarget?.AccountId;
+        ReuploadDestinations.Clear();
+        var signedIn = CurrentUser?.Id;
+        if (CurrentUser is not null && !string.IsNullOrWhiteSpace(signedIn))
+        {
+            // First, always: it is the one place a restore can go right now.
+            ReuploadDestinations.Add(new ReuploadAccountOption(
+                CurrentUser.Id, CurrentUser.DisplayName ?? string.Empty, IsSignedIn: true));
+        }
+
+        if (MultiAccountViewModel?.Accounts is { } accounts)
         {
             foreach (var account in accounts)
             {
-                ReuploadAccounts.Add(new ReuploadAccountOption(account.Id, account.DisplayName));
+                if (string.Equals(account.Id, signedIn, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                ReuploadDestinations.Add(new ReuploadAccountOption(account.Id, account.DisplayName));
             }
         }
 
-        if (ReuploadAccounts.Count == 0 && CurrentUser is not null)
-        {
-            ReuploadAccounts.Add(new ReuploadAccountOption(CurrentUser.Id, CurrentUser.DisplayName));
-        }
+        _reuploadSource = ReuploadSources.FirstOrDefault(source =>
+                             string.Equals(source.AccountId, chosenSource, StringComparison.Ordinal))
+                         ?? ReuploadSources.FirstOrDefault(source =>
+                             string.Equals(source.AccountId, signedIn, StringComparison.Ordinal))
+                         ?? ReuploadSources.FirstOrDefault();
 
-        ReuploadTarget = ReuploadAccounts.FirstOrDefault(account =>
-                                string.Equals(account.AccountId, CurrentUser?.Id, StringComparison.Ordinal))
-                            ?? ReuploadAccounts.FirstOrDefault();
+        // The signed-in account comes first in this list and is the only one that can take a
+        // restore now, so it wins; a pick is kept when nobody is signed in.
+        _reuploadTarget = ReuploadDestinations.FirstOrDefault(destination => destination.IsSignedIn)
+                          ?? ReuploadDestinations.FirstOrDefault(destination =>
+                              string.Equals(destination.AccountId, chosenTarget, StringComparison.Ordinal))
+                          ?? ReuploadDestinations.FirstOrDefault();
+
+        OnPropertyChanged(nameof(HasReuploadBackups));
+        OnPropertyChanged(nameof(ReuploadSource));
+        OnPropertyChanged(nameof(ReuploadSourceText));
+        OnPropertyChanged(nameof(ReuploadTarget));
+        OnPropertyChanged(nameof(ReuploadTargetText));
+        OnPropertyChanged(nameof(ReuploadAccountMatches));
+        OnPropertyChanged(nameof(ShowReuploadSignIn));
+        OnPropertyChanged(nameof(CanApplyAvatarUpload));
+        OnPropertyChanged(nameof(CanUploadBundle));
+        ApplyAvatarUploadCommand.RaiseCanExecuteChanged();
+        UploadBundleAsAvatarCommand.RaiseCanExecuteChanged();
     }
 
     /// <summary>
-    /// The index of the signed-in account, read on demand. A restore pressed straight from
-    /// the Data page must not say "back up first" when the backup is already on disk.
+    /// The index of the backup a restore would use, read on demand. A restore pressed
+    /// straight from the Data page must not say "back up first" when the backup is already
+    /// on disk - and it uses the backup that is selected, which may belong to another
+    /// account than the one signed in.
     /// </summary>
     private void EnsureReuploadBackupLoaded()
     {
-        var accountId = CurrentUser?.Id;
+        if (ReuploadSources.Count == 0 && ReuploadDestinations.Count == 0)
+        {
+            RefreshReuploadAccounts();
+        }
+
+        var accountId = _reuploadSource?.AccountId ?? CurrentUser?.Id;
         if (string.IsNullOrWhiteSpace(accountId))
         {
             return;
@@ -4117,10 +4272,23 @@ public sealed class UploadedAvatarItem : ViewModelBase
 /// <summary>One choice of how far back the Social page counts (0 = all time).</summary>
 public sealed record SocialRangeOption(int Days, string Label);
 
-/// <summary>An account the re-upload checklist can be aimed at.</summary>
-public sealed record ReuploadAccountOption(string AccountId, string DisplayName)
+/// <summary>
+/// One row of the restore helper: either a backup this computer holds ("restore from")
+/// or an account a restore can be aimed at ("into").
+/// </summary>
+public sealed record ReuploadAccountOption(
+    string AccountId,
+    string DisplayName,
+    int AvatarCount = 0,
+    int BundleCount = 0,
+    bool IsSignedIn = false)
 {
-    public string Label => DisplayName;
+    public string Label => AvatarCount > 0
+        ? $"{DisplayName} · {AvatarCount:N0} avatar(s)" +
+          (BundleCount > 0 ? $", {BundleCount:N0} with a bundle" : string.Empty)
+        : IsSignedIn
+            ? $"{DisplayName} · signed in"
+            : DisplayName;
 }
 
 /// <summary>One of the account's own avatars a saved picture can be restored onto.</summary>
