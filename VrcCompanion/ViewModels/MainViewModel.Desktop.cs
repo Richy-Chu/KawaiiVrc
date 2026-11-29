@@ -183,7 +183,8 @@ public sealed partial class MainViewModel
         OpenSocialWorldCommand = Track(new AsyncRelayCommand<string>(id => OpenContinuityWorldAsync(id), id => !string.IsNullOrWhiteSpace(id)));
         PinWorldCommand = Track(new RelayCommand(PinWorldFromInput, () => !string.IsNullOrWhiteSpace(PinWorldInput)));
         BackupFriendsCommand = Track(new AsyncRelayCommand(BackupFriendsAsync, () => !IsBusy));
-        RestoreFriendsCommand = Track(new AsyncRelayCommand(RestoreFriendsAsync, () => !IsBusy));
+        RestoreFriendsCommand = Track(new AsyncRelayCommand(RestoreFriendsAsync, () => !IsBusy && !IsFriendsRestoreRunning));
+        CancelFriendsRestoreCommand = Track(new RelayCommand(CancelFriendsRestore, () => IsFriendsRestoreRunning));
         BackupAvatarsCommand = Track(new AsyncRelayCommand(BackupAvatarsAsync, () => !IsBusy));
         RestoreFavoritesCommand = Track(new AsyncRelayCommand(RestoreFavoritesAsync, () => !IsBusy));
         BackupUploadedAvatarsCommand = Track(new AsyncRelayCommand(BackupUploadedAvatarsAsync, () => !IsBusy && !IsAvatarBackupRunning));
@@ -2884,6 +2885,7 @@ public sealed partial class MainViewModel
 
     public AsyncRelayCommand BackupFriendsCommand { get; private set; } = null!;
     public AsyncRelayCommand RestoreFriendsCommand { get; private set; } = null!;
+    public RelayCommand CancelFriendsRestoreCommand { get; private set; } = null!;
     public AsyncRelayCommand BackupAvatarsCommand { get; private set; } = null!;
     public AsyncRelayCommand RestoreFavoritesCommand { get; private set; } = null!;
     public AsyncRelayCommand BackupUploadedAvatarsCommand { get; private set; } = null!;
@@ -2947,6 +2949,34 @@ public sealed partial class MainViewModel
         {
             BackupStatusText = "Friend backup failed: " + ex.Message;
         }
+    }
+
+    private bool _isFriendsRestoreRunning;
+    private CancellationTokenSource? _friendsRestore;
+
+    /// <summary>A friend restore sends one request per person, so it can be stopped and resumed.</summary>
+    public bool IsFriendsRestoreRunning
+    {
+        get => _isFriendsRestoreRunning;
+        private set
+        {
+            if (SetProperty(ref _isFriendsRestoreRunning, value))
+            {
+                RestoreFriendsCommand.RaiseCanExecuteChanged();
+                CancelFriendsRestoreCommand.RaiseCanExecuteChanged();
+            }
+        }
+    }
+
+    private void CancelFriendsRestore()
+    {
+        if (!IsFriendsRestoreRunning)
+        {
+            return;
+        }
+
+        _friendsRestore?.Cancel();
+        BackupStatusText = "Cancelling the friend restore…";
     }
 
     /// <summary>
@@ -3016,11 +3046,15 @@ public sealed partial class MainViewModel
 
         var sent = 0;
         var skipped = 0;
+        _friendsRestore = new CancellationTokenSource();
+        var token = _friendsRestore.Token;
+        IsFriendsRestoreRunning = true;
         try
         {
             foreach (var id in missing)
             {
-                BackupStatusText = $"Sending friend requests: {sent:N0} of {missing.Count:N0}…";
+                token.ThrowIfCancellationRequested();
+                BackupStatusText = $"Sending friend requests: {sent:N0} of {missing.Count:N0}… (Cancel stops after the current one)";
                 try
                 {
                     await _api.SendFriendRequestAsync(id).ConfigureAwait(true);
@@ -3037,16 +3071,26 @@ public sealed partial class MainViewModel
                 }
 
                 // VRChat dislikes a burst of requests; one every second is enough.
-                await Task.Delay(TimeSpan.FromSeconds(1.2)).ConfigureAwait(true);
+                await Task.Delay(TimeSpan.FromSeconds(1.2), token).ConfigureAwait(true);
             }
 
             BackupStatusText = $"Sent {sent:N0} of {missing.Count:N0} friend request(s)" +
                                (skipped > 0 ? $"; {skipped:N0} could not be sent." : ".") +
                                " VRChat has no instant friend restore, so each person accepts their request.";
         }
+        catch (OperationCanceledException)
+        {
+            BackupStatusText = $"Friend restore cancelled after {sent:N0} of {missing.Count:N0} request(s). The ones already sent stay sent.";
+        }
         catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or TaskCanceledException)
         {
             BackupStatusText = "Friend restore stopped: " + ex.Message;
+        }
+        finally
+        {
+            _friendsRestore?.Dispose();
+            _friendsRestore = null;
+            IsFriendsRestoreRunning = false;
         }
     }
 
@@ -3171,6 +3215,7 @@ public sealed partial class MainViewModel
     // with a visible position, a per-avatar line and a cancel that stops it.
 
     private bool _isAvatarBackupRunning;
+    private bool _backupLibraryWasPartial;
     private double _avatarBackupProgress;
     private string _avatarBackupProgressText = string.Empty;
     private CancellationTokenSource? _avatarBackup;
@@ -3348,6 +3393,10 @@ public sealed partial class MainViewModel
             var note = refused > 0
                 ? $" {refused:N0} bundle(s) could not be downloaded: VRChat only serves them to the account that owns the avatar."
                 : string.Empty;
+            if (_backupLibraryWasPartial)
+            {
+                note += " VRChat slowed the avatar list, so this is what it had returned; refresh the Avatars tab and back up again for the rest.";
+            }
             var trouble = failed > 0
                 ? $" {failed:N0} stopped early - press Back up again to retry only what is missing."
                 : string.Empty;
@@ -3390,20 +3439,27 @@ public sealed partial class MainViewModel
     }
 
     /// <summary>
-    /// The account's whole library, read again for a backup: a list left half-read by a
-    /// throttle would silently save only part of what the account owns. The fresh list
-    /// also refreshes the on-disk copy the avatar tab opens with.
+    /// The account's library for a backup. The avatars tab has usually read it already,
+    /// and it is the same list, so it is reused instead of asking VRChat for every page
+    /// again - a backup is not worth another full library download and the throttle it
+    /// brings. Only a tab that has never loaded one costs a read here.
     /// </summary>
     private async Task<IReadOnlyList<Avatar>> ReadOwnAvatarsAsync(CancellationToken token)
     {
-        _api.ForgetOwnAvatars();
-        var avatars = await _api.GetOwnAvatarsAsync(token).ConfigureAwait(true);
-        if (CurrentUser is { } user && avatars.Count > 0)
+        _backupLibraryWasPartial = false;
+        if (AvatarViewModel is { HasLoaded: true } tab && tab.LoadedLibrary.Count > 0)
         {
-            AvatarLibraryCache.Save(user.Id, avatars);
+            _backupLibraryWasPartial = !tab.LibraryComplete;
+            return tab.LoadedLibrary;
         }
 
-        return avatars;
+        if (_api.TryGetCachedOwnAvatars(out var cached) && cached.Count > 0)
+        {
+            _backupLibraryWasPartial = !_api.OwnAvatarsAreComplete;
+            return cached;
+        }
+
+        return await _api.GetOwnAvatarsAsync(token).ConfigureAwait(true);
     }
 
     private async Task<int> TrySaveFavoritesAsync(UploadedAvatarBackup backup, CancellationToken token)

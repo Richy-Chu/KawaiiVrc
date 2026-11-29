@@ -142,9 +142,10 @@ file inline and never freed it.
 - **The second account's backup no longer hangs on "Reading your uploaded avatars…".** The
   old method caught only IO/HTTP errors; a `VrcApiException` (a 429 on an alt account) escaped
   the async command and left the status line untouched for ever. It is caught with a plain
-  answer per status now, and the library is read through
-  `_api.TryGetCachedOwnAvatars`/`GetOwnAvatarsAsync` - both cleared by `ClearCaches()` on a
-  switch - instead of the avatar tab's possibly stale `LoadedLibrary`.
+  answer per status now, and the library comes from the signed-in account's own list (the
+  avatar tab's, else the API cache, else one read) rather than a `LoadedLibrary` left over
+  from another account - `ApplySwitchedAccount` and `ApplyCurrentUser` both call
+  `ReloadReuploadBackup`, and `ClearCaches()` drops the API's copy on a switch.
 - **Quest bundles are backed up too, and a PC + Quest avatar restores as one avatar.**
   `UploadedAvatarSnapshot` gained `QuestBundleFile`/`QuestBundleBytes`/`QuestUnityVersion`;
   `AvatarBackupService.SetBundle` files a bundle by platform (PC or Quest slot), and
@@ -170,7 +171,15 @@ file inline and never freed it.
   `ApplySwitchedAccount`, so a switch shows that account's own backup.
 - **Friends can be put back.** `RestoreFriendsCommand` reads a friend backup and sends a friend
   request (1.2 s apart, stopping on 429) for everyone not already a friend - the closest VRChat
-  API comes to restoring a friend list.
+  API comes to restoring a friend list. `CancelFriendsRestoreCommand` cancels the run through
+  `_friendsRestore`; the request in flight finishes, and the ones already sent stay sent.
+- **A backup reuses the avatar tab's library instead of re-reading it.** `ReadOwnAvatarsAsync`
+  returns `AvatarViewModel.LoadedLibrary` when the tab has loaded one (or the API's cached own
+  list), so a backup no longer spends fifteen pages of the avatar endpoint and the throttle
+  that follows on every run. It only reads when neither exists. `AvatarViewModel.LibraryComplete`
+  plus `VrcApiClient.OwnAvatarsAreComplete` mark a read that reached the end: if VRChat throttled
+  it, the backup status says the list may be partial rather than pretending it is whole.
+  **Do not put the fresh read back**: it was the main source of the rate limiting the reader saw.
 - **Tests: 1290.** `AvatarBundleRestoreTests` covers readable names, collision handling, path
   reuse, the Quest slot, the index round trip, the two-package payload, Quest platform spellings,
   the favourites round trip and preserving bundles across a save.

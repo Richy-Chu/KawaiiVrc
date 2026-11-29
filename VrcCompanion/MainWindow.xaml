@@ -3013,6 +3013,11 @@
                                                 Content="Restore friends from a file"
                                                 Command="{Binding RestoreFriendsCommand}"
                                                 Margin="0,0,8,8" />
+                                        <Button Style="{StaticResource GhostButton}"
+                                                Content="Cancel friend restore"
+                                                Command="{Binding CancelFriendsRestoreCommand}"
+                                                Margin="0,0,8,8"
+                                                Visibility="{Binding IsFriendsRestoreRunning, Converter={StaticResource BoolToVis}}" />
                                         <Button Style="{StaticResource SecondaryButton}"
                                                 Content="Back up avatar lists"
                                                 Command="{Binding BackupAvatarsCommand}"

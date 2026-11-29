@@ -1735,6 +1735,7 @@ public sealed class VrcApiClient : IDisposable
         const int pageSize = 100;
         const int maxPages = 15;
 
+        _ownAvatarsComplete = false;
         var avatars = new List<Avatar>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
 
@@ -1782,17 +1783,20 @@ public sealed class VrcApiClient : IDisposable
 
         // The grid just loaded the same library a log-row lookup needs, so keep it.
         _ownAvatars = avatars;
+        _ownAvatarsComplete = true;
         return avatars;
     }
 
     private IReadOnlyList<Avatar>? _ownAvatars;
-    private readonly SemaphoreSlim _ownAvatarsGate = new(1, 1);
+    private bool _ownAvatarsComplete;
 
     /// <summary>
-    /// Drops the own-avatar list so the next read asks VRChat again. A backup needs the
-    /// whole list, and a list left half-read by a throttle must not be the one it saves.
+    /// Whether the cached own library was read to the end. A backup reuses the library
+    /// instead of asking VRChat again, but only treats it as the whole list when this is
+    /// true: a read VRChat throttled half-way is not the account's full uploads.
     /// </summary>
-    public void ForgetOwnAvatars() => _ownAvatars = null;
+    public bool OwnAvatarsAreComplete => _ownAvatarsComplete && _ownAvatars is { Count: > 0 };
+    private readonly SemaphoreSlim _ownAvatarsGate = new(1, 1);
 
     /// <summary>The own library already read this session, for a reload that is throttled.</summary>
     public bool TryGetCachedOwnAvatars(out IReadOnlyList<Avatar> avatars)
@@ -4957,6 +4961,7 @@ public sealed class VrcApiClient : IDisposable
         _blockedUsersCache = null;
         _myGroupsCache = null;
         _ownAvatars = null;
+        _ownAvatarsComplete = false;
         _myGroupsCacheUserId = null;
         _userGroupsCache.Clear();
     }

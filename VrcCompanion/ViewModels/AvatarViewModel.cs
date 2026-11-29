@@ -1646,6 +1646,18 @@ public sealed class AvatarViewModel : ViewModelBase
         private set => SetProperty(ref _hasLoaded, value);
     }
 
+    private bool _libraryComplete;
+
+    /// <summary>
+    /// True when VRChat answered every page, so this list is the account's whole library.
+    /// A backup reuses it then instead of downloading the same pages again.
+    /// </summary>
+    public bool LibraryComplete
+    {
+        get => _libraryComplete;
+        private set => SetProperty(ref _libraryComplete, value);
+    }
+
     public ICommand SearchCommand { get; }
     public ICommand RefreshCommand { get; }
     public ICommand ToggleFavoriteCommand { get; }
@@ -1704,6 +1716,7 @@ public sealed class AvatarViewModel : ViewModelBase
         _pageRows = Array.Empty<Avatar>();
         _pageIndex = 0;
         HasLoaded = false;
+        LibraryComplete = false;
         NotifyAvatarPagingChanged();
         return true;
     }
@@ -1805,6 +1818,7 @@ public sealed class AvatarViewModel : ViewModelBase
                 Services.AvatarLibraryCache.Save(accountId, _library);
             }
 
+            LibraryComplete = _api.OwnAvatarsAreComplete;
             HasLoaded = true;
             NotifySummaryChanged();
             BuildFavorites();
@@ -1838,6 +1852,7 @@ public sealed class AvatarViewModel : ViewModelBase
             if (_library.Count > 0)
             {
                 StatusMessage = $"Showing {_library.Count:N0} avatars. VRChat slowed the rest ({ex.Message}) - Refresh in a minute to load them.";
+                LibraryComplete = false;
                 HasLoaded = true;
                 NotifySummaryChanged();
             }
@@ -3640,6 +3655,7 @@ public sealed class AvatarViewModel : ViewModelBase
         Avatars = new ObservableCollection<Avatar>();
         TotalCount = 0;
         HasLoaded = false;
+        LibraryComplete = false;
         _originalAvatarId = null;
         _previousAvatarId = null;
         _activeSlotTag = null;
