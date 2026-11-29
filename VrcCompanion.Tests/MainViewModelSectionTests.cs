@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -232,6 +233,76 @@ public class MainViewModelSectionTests
             Assert.Equal("avtr_vesta", entry.AvatarId);
             Assert.Equal("Siniiq", entry.AvatarAuthor);
             Assert.Contains("file_vesta", entry.AvatarUrl);
+        });
+    }
+
+    [Fact]
+    public void StoredAvatarRowsAreHealedFromTheCurrentLog()
+    {
+        RunOnSta(() =>
+        {
+            var directory = Path.Combine(
+                Path.GetTempPath(),
+                "VrcCompanionTests",
+                Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            var handler = new NoAvatarRecordsHandler();
+            TestHooks.UseCommunityHandler(handler);
+            try
+            {
+                var activityPath = Path.Combine(directory, "activity.json");
+                var store = new ActivityStore(activityPath);
+                store.Save(
+                    "acct_wire",
+                    new[]
+                    {
+                        new ActivityEntry
+                        {
+                            Id = "avatar-usr_wire-log-vesta",
+                            Type = ActivityType.AvatarChanged,
+                            UserId = "usr_wire",
+                            DisplayName = "Wire",
+                            AvatarName = "Vesta",
+                            Details = "changed avatar · Vesta",
+                            Timestamp = DateTimeOffset.UtcNow.AddHours(-1),
+                            Location = "wrld_test:1"
+                        }
+                    });
+
+                using var api = new VrcApiClient(null, handler);
+                var me = new VrcUser { Id = "usr_me", DisplayName = "Me", Username = "me" };
+                TestHooks.SetCurrentUser(api, me);
+                var shell = new MainViewModel(api);
+                TestHooks.SetLoggedIn(shell);
+                TestHooks.SetCurrentUser(shell, me);
+                var feed = new ActivityFeedViewModel(
+                    api,
+                    store,
+                    new FriendAvatarStore(Path.Combine(directory, "avatars.json")));
+                TestHooks.AttachActivityFeed(shell, feed);
+                feed.SetAccount("acct_wire");
+                Assert.True(feed.HasLoaded);
+
+                // The log read that follows sign-in knows who is in the instance and what they
+                // are wearing, so the row this account saved before the creator arrived is
+                // healed without waiting for that player to switch again.
+                TestHooks.ApplyLoggedAvatarChanges(
+                    shell,
+                    new VrChatLogSnapshot(
+                        "wrld_test:1",
+                        new[] { new VrChatLogPlayer("usr_wire", "Wire") },
+                        Avatars: new Dictionary<string, LoggedAvatar>(StringComparer.Ordinal)
+                        {
+                            ["usr_wire"] = new("Vesta", "Siniiq")
+                        }));
+
+                Assert.Equal("Siniiq", Assert.Single(feed.Entries).AvatarAuthor);
+            }
+            finally
+            {
+                TestHooks.UseCommunityHandler(null);
+                Directory.Delete(directory, recursive: true);
+            }
         });
     }
 
@@ -1628,6 +1699,18 @@ public class MainViewModelSectionTests
             => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(json, Encoding.UTF8, "application/json")
+            });
+    }
+
+    /// <summary>Answers every avatar request with nothing, so a test talks to no network.</summary>
+    private sealed class NoAvatarRecordsHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+            => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("[]", Encoding.UTF8, "application/json")
             });
     }
 

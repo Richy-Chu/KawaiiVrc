@@ -708,6 +708,101 @@ public class ActivityFeedSnapshotTests
     }
 
     [Fact]
+    public void StoredRowsTakeTheCreatorTheCurrentLogKnowsForThatAvatar()
+    {
+        var directory = Path.Combine(
+            Path.GetTempPath(),
+            "VrcCompanionTests",
+            Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var activityPath = Path.Combine(directory, "activity.json");
+            var store = new ActivityStore(activityPath);
+            store.Save(
+                "acct_heal_authors",
+                new[]
+                {
+                    new ActivityEntry
+                    {
+                        Id = "avatar-usr_heal-log-vesta",
+                        Type = ActivityType.AvatarChanged,
+                        UserId = "usr_heal",
+                        DisplayName = "Heal",
+                        AvatarName = "Vesta",
+                        Details = "changed avatar · Vesta",
+                        Timestamp = DateTimeOffset.UtcNow.AddHours(-2),
+                        Location = "wrld_test:1"
+                    },
+                    new ActivityEntry
+                    {
+                        Id = "avatar-usr_summer-log-v1",
+                        Type = ActivityType.AvatarChanged,
+                        UserId = "usr_summer",
+                        DisplayName = "Summer",
+                        AvatarName = "Summer V1",
+                        Details = "changed avatar · Summer V1",
+                        Timestamp = DateTimeOffset.UtcNow.AddHours(-3),
+                        Location = "wrld_test:1"
+                    },
+                    new ActivityEntry
+                    {
+                        Id = "avatar-usr_old-log-mako",
+                        Type = ActivityType.AvatarChanged,
+                        UserId = "usr_old",
+                        DisplayName = "Old",
+                        AvatarName = "Mako",
+                        Details = "changed avatar · Mako",
+                        // Long before the log this app is reading; its avatar may be a
+                        // different one that only shares the name.
+                        Timestamp = DateTimeOffset.UtcNow.AddDays(-3),
+                        Location = "wrld_test:1"
+                    }
+                });
+
+            var handler = new NoAvatarRecordsHandler();
+            TestHooks.UseCommunityHandler(handler);
+            using var api = new VrcApiClient(null, handler);
+            var feed = new ActivityFeedViewModel(
+                api,
+                store,
+                new FriendAvatarStore(Path.Combine(directory, "avatars.json")));
+            feed.SetAccount("acct_heal_authors");
+            Assert.True(feed.HasLoaded);
+
+            // The current log knows what each player is wearing now. Vesta's creator fills the
+            // stored row that was saved before the unpack line arrived. The same player has
+            // since moved to "Summer V2", and that must not name their older "Summer V1" row.
+            feed.ApplyLoggedAvatarAuthors(
+                new Dictionary<string, (string AvatarName, string Author)>(StringComparer.Ordinal)
+                {
+                    ["usr_heal"] = ("Vesta", "Siniiq"),
+                    ["usr_summer"] = ("Summer V2", "Maker"),
+                    ["usr_old"] = ("Mako", "Maker")
+                });
+
+            Assert.Equal(
+                "Siniiq",
+                Assert.Single(feed.Entries, entry => entry.Id == "avatar-usr_heal-log-vesta").AvatarAuthor);
+            Assert.True(string.IsNullOrWhiteSpace(
+                Assert.Single(feed.Entries, entry => entry.Id == "avatar-usr_summer-log-v1").AvatarAuthor));
+            Assert.True(string.IsNullOrWhiteSpace(
+                Assert.Single(feed.Entries, entry => entry.Id == "avatar-usr_old-log-mako").AvatarAuthor));
+
+            // It is saved with the row, so the next launch does not have to heal it again.
+            var reloaded = store.Load("acct_heal_authors");
+            Assert.Equal(
+                "Siniiq",
+                Assert.Single(reloaded, entry => entry.Id == "avatar-usr_heal-log-vesta").AvatarAuthor);
+        }
+        finally
+        {
+            TestHooks.UseCommunityHandler(null);
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public void ARecordNamingADifferentAvatarDoesNotClaimTheSwitch()
     {
         using var api = new VrcApiClient();
@@ -1881,6 +1976,22 @@ public class ActivityFeedSnapshotTests
                         "application/json")
                 });
         }
+    }
+
+    /// <summary>Answers every avatar request with nothing, so a test talks to no network.</summary>
+    private sealed class NoAvatarRecordsHandler : System.Net.Http.HttpMessageHandler
+    {
+        protected override System.Threading.Tasks.Task<System.Net.Http.HttpResponseMessage> SendAsync(
+            System.Net.Http.HttpRequestMessage request,
+            System.Threading.CancellationToken cancellationToken)
+            => System.Threading.Tasks.Task.FromResult(
+                new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new System.Net.Http.StringContent(
+                        "[]",
+                        System.Text.Encoding.UTF8,
+                        "application/json")
+                });
     }
 
     private sealed class AuthorCheckAvatarHandler : System.Net.Http.HttpMessageHandler

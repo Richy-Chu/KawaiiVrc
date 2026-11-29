@@ -171,6 +171,8 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     // The creator last applied to a player's logged avatar. VRChat's unpack line arrives after
     // the switch, so a creator can become known while the switch itself is already old.
     private readonly Dictionary<string, string> _lastLoggedAvatarAuthors = new(StringComparer.Ordinal);
+    // Stored rows are healed from the current log once per instance, not on every poll.
+    private bool _loggedAuthorsHealed;
     private string _lastLoggedAvatarLocation = string.Empty;
     private string _historyAccountId = string.Empty;
     private int _profileZIndex = 30;
@@ -6725,6 +6727,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 ? knownSelf
                 : null;
             _lastLoggedAvatars.Clear();
+            _loggedAuthorsHealed = false;
             if (CurrentUser is { Id: { Length: > 0 } currentId } && selfAvatar is not null)
             {
                 _lastLoggedAvatars[currentId] = selfAvatar;
@@ -6749,6 +6752,9 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             .GroupBy(player => player.DisplayName, StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => group.First().UserId, StringComparer.Ordinal);
 
+        // The creator the log knows for each player's current avatar, collected for the
+        // stored rows below.
+        Dictionary<string, (string AvatarName, string Author)>? loggedAuthors = null;
         foreach (var (key, logged) in avatars)
         {
             if (logged is null || string.IsNullOrWhiteSpace(logged.Name))
@@ -6775,6 +6781,12 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             if (string.IsNullOrWhiteSpace(userId))
             {
                 continue;
+            }
+
+            if (!string.IsNullOrWhiteSpace(logged.AuthorName))
+            {
+                (loggedAuthors ??= new Dictionary<string, (string, string)>(StringComparer.Ordinal))[userId] =
+                    (logged.Name, logged.AuthorName);
             }
 
             if (!_lastLoggedAvatars.TryGetValue(userId, out var previousName))
@@ -6818,6 +6830,18 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 friend.User,
                 logged.Name,
                 logged.AuthorName);
+        }
+
+        // A row another run saved without the creator is still locked: its card cannot identify
+        // the avatar and it draws no picture. The current log knows which avatar each player is
+        // wearing and who made it, so heal those rows once per instance instead of waiting for
+        // that person to switch again.
+        if (loggedAuthors is not null &&
+            !_loggedAuthorsHealed &&
+            ActivityFeedViewModel is { HasLoaded: true } feed)
+        {
+            _loggedAuthorsHealed = true;
+            feed.ApplyLoggedAvatarAuthors(loggedAuthors);
         }
     }
 
@@ -9200,7 +9224,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 var profileNamesThisAvatar = user is not null &&
                                              !string.IsNullOrWhiteSpace(name) &&
                                              !string.IsNullOrWhiteSpace(user.CurrentAvatarName) &&
-                                             ImageUrlHelper.AvatarNamesLikelyMatch(name, user.CurrentAvatarName);
+                                             ImageUrlHelper.SameAvatarName(name, user.CurrentAvatarName);
                 if (user is not null &&
                     !string.IsNullOrWhiteSpace(user.CurrentAvatar) &&
                     (profileNamesThisAvatar || ActivityAvatarImageMatches(user, entry.AvatarUrl)))
@@ -9269,10 +9293,11 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 {
                     // VRChat's record and its log can spell one name with different
                     // punctuation or width, and an exact comparison then refused the avatar's
-                    // own record (and its picture) for a spelling difference alone.
+                    // own record (and its picture) for a spelling difference alone. A different
+                    // letter or digit still means a different avatar.
                     var nameMatches = string.IsNullOrWhiteSpace(name) ||
                                       string.IsNullOrWhiteSpace(avatar.Name) ||
-                                      ImageUrlHelper.AvatarNamesLikelyMatch(name, avatar.Name);
+                                      ImageUrlHelper.SameAvatarName(name, avatar.Name);
                     // A saved id can belong to another avatar that shares the name. The
                     // author the log named is what tells the two apart, so a record by a
                     // different author is not this avatar, whatever its id says.
@@ -10471,6 +10496,8 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         if (!string.Equals(previousAccountId, user.Id, StringComparison.Ordinal))
         {
             _contextLogSignature = string.Empty;
+            // Another account has its own stored rows, and the log has to heal those too.
+            _loggedAuthorsHealed = false;
         }
 
         var selfAvatarChanged = !string.IsNullOrWhiteSpace(user.Id) &&

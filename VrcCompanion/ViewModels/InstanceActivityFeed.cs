@@ -664,5 +664,12 @@ public sealed class InstanceActivityFeed : ViewModelBase
             "|",
             entry.DisplayName,
             "|",
-            entry.Detail);
+            entry.Detail,
+            "|",
+            // VRChat's unpack line can name the creator after the switch line was recorded.
+            // Without these two the row would be reused as unchanged and keep the switch's
+            // empty creator, so its avatar could never be looked up.
+            entry.AvatarName,
+            "|",
+            entry.AvatarAuthor);
 }

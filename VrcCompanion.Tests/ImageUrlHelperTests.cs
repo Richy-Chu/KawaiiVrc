@@ -65,4 +65,21 @@ public class ImageUrlHelperTests
             "https://api.vrchat.cloud/api/1/file/file_027b3fb6-c9d2-4fce-9224-4cdac6676883/1/file",
             avatar.DisplayImageUrl);
     }
+
+    [Theory]
+    [InlineData("!~Cassidy~!", "ǃ~Cassidy~ǃ", true)]
+    [InlineData("（米鲁） Miruu", "(米鲁) Miruu", true)]
+    [InlineData("DAVINA!", "davina", true)]
+    [InlineData("Summer V1", "Summer V2", false)]
+    [InlineData("Summer V1", "Summer V1 (PC)", false)]
+    [InlineData("Misu", "Misa", false)]
+    [InlineData("", "davina", false)]
+    public void SameAvatarNameIgnoresOnlyPunctuationWidthAndCase(
+        string left,
+        string right,
+        bool same)
+    {
+        Assert.Equal(same, ImageUrlHelper.SameAvatarName(left, right));
+        Assert.Equal(same, ImageUrlHelper.SameAvatarName(right, left));
+    }
 }

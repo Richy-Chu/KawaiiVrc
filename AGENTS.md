@@ -6,13 +6,13 @@ KawaiiVrc is a WPF app (`VrcCompanion/`, net8.0-windows10.0.19041.0) with its xu
     dotnet build VrcCompanion.Tests/VrcCompanion.Tests.csproj -c Release -v q --nologo
     dotnet test VrcCompanion.Tests/VrcCompanion.Tests.csproj -c Release --no-build --nologo
 
-A full run is 1181 tests and takes about 5 minutes. CI builds with SDK 8, while a
+A full run is 1191 tests and takes about 5 minutes. CI builds with SDK 8, while a
 newer SDK may be the local default: to check SDK 8 compatibility, write a `global.json` with
 `{"sdk":{"version":"8.0.427","rollForward":"latestPatch"}}`, build, then delete it.
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.179**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.180**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -128,6 +128,29 @@ file inline and never freed it.
 
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
+
+### What 1.0.180 changed
+
+- **A similar name is not the same name.** 1.0.179 used `ImageUrlHelper.AvatarNamesLikelyMatch` (punctuation-insensitive plus a
+  bounded edit distance) for records read by a row's id, which could let "Summer V2" answer for a "Summer V1" row. The new
+  `ImageUrlHelper.SameAvatarName` ignores only case, width (`NormalizationForm.FormKC`) and punctuation - plus the IPA click
+  letters VRChat names use in place of `!` and `|` - and requires the remaining letters and digits to be identical. Use it
+  wherever the avatar is already anchored: `ResolveLoggedAvatarAsync`'s `nameFits`, the popup's id record, a profile naming
+  the row's avatar (`ApplyKnownLoggedAvatar`, `ResolveActivityAvatarAsync`, `SetPersonAvatarImage`). `AvatarNamesLikelyMatch`
+  stays for this account's own library only, where a near name can only be one of its own uploads.
+- **Stored rows heal from the current log.** A row an earlier run saved without a creator stayed locked until that person
+  switched again. `MainViewModel.ApplyLoggedAvatarChanges` collects the creator the log knows for each player's current
+  avatar and calls `ActivityFeedViewModel.ApplyLoggedAvatarAuthors` once per instance (`_loggedAuthorsHealed`, reset on a
+  location or account change, only when the feed `HasLoaded`). It stamps authorless `AvatarChanged` rows whose name matches
+  that player's current avatar, saves once, and lets the visible page resolve on its own schedule. It only considers the last
+  24 hours: the log knows the player's *current* avatar, so an older row may be a different avatar sharing the name.
+- **The instance Avatar filter rebuilds a row when its creator arrives.** `InstanceActivityFeed.KeyFor` now includes the
+  event's avatar name and creator, so the late unpack line produces a fresh `InstanceActivityItem` instead of reusing the
+  switch's row (which kept the empty creator and could never be looked up). The rebuilt row resolves by name and creator.
+- **Tests: 1191.** `SameAvatarNameIgnoresOnlyPunctuationWidthAndCase` (7 spellings, including "Summer V1" vs "Summer V2"
+  and "Summer V1" vs "Summer V1 (PC)"), `StoredRowsTakeTheCreatorTheCurrentLogKnowsForThatAvatar` (heals Vesta, refuses
+  Summer V1 from a V2 log, refuses a 3-day-old row, and checks the save), `StoredAvatarRowsAreHealedFromTheCurrentLog`
+  (the shell wiring through `TestHooks.ApplyLoggedAvatarChanges`), and `AnAvatarCreatorThatArrivesLaterRebuildsTheInstanceRow`.
 
 ### What 1.0.179 changed
 

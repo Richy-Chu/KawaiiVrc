@@ -220,11 +220,12 @@ public sealed class InstanceActivityItem : INotifyPropertyChanged
                              !ImageUrlHelper.AuthorFits(author, AvatarAuthor);
         // The log and VRChat's record spell one name with different punctuation or width often
         // enough ("!~Cassidy~!" / "ǃ~Cassidy~ǃ") that an exact comparison dropped the avatar's
-        // own id, picture and creator for a spelling difference alone.
+        // own id, picture and creator for a spelling difference alone. A different letter or
+        // digit is another avatar, though ("Summer V1" is not "Summer V2").
         var sameAvatar = !authorConflict &&
                          (name.Length == 0 ||
                           AvatarName.Length == 0 ||
-                          ImageUrlHelper.AvatarNamesLikelyMatch(AvatarName.Trim(), name));
+                          ImageUrlHelper.SameAvatarName(AvatarName.Trim(), name));
         // The id is the player's own record, so it identifies the avatar even when VRChat
         // does not expose that avatar's picture (a private avatar usually has none). The
         // popup then reports that exact record instead of searching the name and opening

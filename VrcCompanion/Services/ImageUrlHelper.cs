@@ -230,6 +230,67 @@ public static class ImageUrlHelper
     }
 
     /// <summary>
+    /// True when two names VRChat wrote are the same name. Only case, width (full-width
+    /// characters) and punctuation are ignored: a different letter or digit makes it a
+    /// different name, so "Summer V1" never answers for "Summer V2" or "Summer V1 (PC)".
+    /// This is the comparison for a record read by an id the player's own record supplied, or
+    /// for a profile naming the row's avatar - places where the avatar is already anchored and
+    /// only its spelling is in doubt. <see cref="AvatarNamesLikelyMatch"/> stays for this
+    /// account's own library, where a near name can only be one of its own uploads.
+    /// </summary>
+    public static bool SameAvatarName(string? left, string? right)
+    {
+        var first = NameSkeleton(left);
+        return first.Length > 0 &&
+               string.Equals(first, NameSkeleton(right), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Letters and digits only, after folding width and the punctuation lookalikes VRChat
+    /// names use (the IPA click letters stand in for "!" and "|").
+    /// </summary>
+    private static string NameSkeleton(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return string.Empty;
+        }
+
+        string folded;
+        try
+        {
+            folded = name.Normalize(System.Text.NormalizationForm.FormKC);
+        }
+        catch (ArgumentException)
+        {
+            // An invalid UTF-16 sequence is not a name Normalize can fold; compare it as is.
+            folded = name;
+        }
+
+        var characters = new char[folded.Length];
+        var length = 0;
+        foreach (var character in folded)
+        {
+            var plain = character switch
+            {
+                'ǃ' => '!', // LATIN LETTER RETROFLEX CLICK: a name's decorative "!"
+                'ǀ' => '|',
+                'ǁ' => '|',
+                'ǂ' => '|',
+                'ʼ' => '\'',
+                'ʻ' => '\'',
+                _ => character
+            };
+            if (char.IsLetterOrDigit(plain))
+            {
+                characters[length++] = char.ToLowerInvariant(plain);
+            }
+        }
+
+        return new string(characters, 0, length);
+    }
+
+    /// <summary>
     /// True when a name VRChat's log wrote names an avatar record. VRChat does not always
     /// spell them the same way: the log for the signed-in account's own upload reads
     /// "pixal-ft_uwu" while the record itself is called "pixel-ft_uwu", and an exact

@@ -780,9 +780,9 @@ public sealed class ActivityFeedViewModel : ViewModelBase
             friend.CurrentAvatarImageUrl,
             256);
         // VRChat's record and its log can spell one name with different punctuation or width
-        // ("!~Cassidy~!" / "ǃ~Cassidy~ǃ"). An exact comparison threw away the id, picture and
-        // creator of the avatar the player is actually wearing.
-        var nameMatches = ImageUrlHelper.AvatarNamesLikelyMatch(
+        // ("!~Cassidy~!" / "ǃ~Cassidy~ǃ"). Only those differences are ignored: a different
+        // letter or digit is a different avatar ("Summer V1" is not "Summer V2").
+        var nameMatches = ImageUrlHelper.SameAvatarName(
             avatarName,
             friend.CurrentAvatarName);
         var nameUnknown = string.IsNullOrWhiteSpace(friend.CurrentAvatarName);
@@ -1209,7 +1209,7 @@ public sealed class ActivityFeedViewModel : ViewModelBase
                     var authorFits = AvatarAuthorFits(entry, direct);
                     var nameFits = string.IsNullOrWhiteSpace(direct.Name) ||
                                    string.IsNullOrWhiteSpace(avatarName) ||
-                                   ImageUrlHelper.AvatarNamesLikelyMatch(avatarName, direct.Name);
+                                   ImageUrlHelper.SameAvatarName(avatarName, direct.Name);
                     if (!nameFits)
                     {
                         AvatarPictureDiagnostics.Record(
@@ -2780,6 +2780,51 @@ public sealed class ActivityFeedViewModel : ViewModelBase
         PreviousPageCommand.RaiseCanExecuteChanged();
         NextPageCommand.RaiseCanExecuteChanged();
         QueueVisibleAvatarLookups();
+    }
+
+    /// <summary>
+    /// Gives stored rows the creator VRChat's current log knows for the avatar that player is
+    /// wearing. A row an earlier run saved kept no creator because VRChat's unpack line arrived
+    /// after it was written, and without a creator its card could not identify the avatar, so it
+    /// stayed locked until that person switched again. The log only knows each player's current
+    /// avatar, so an older switch keeps its own rows as they are rather than borrowing a creator
+    /// for an avatar the player no longer wears, and only the last day's rows are considered: a
+    /// row from months ago may be a different avatar that shared the name. One pass, and it
+    /// starts no lookups of its own: the visible page resolves on its own schedule.
+    /// </summary>
+    public void ApplyLoggedAvatarAuthors(
+        IReadOnlyDictionary<string, (string AvatarName, string Author)> byUser)
+    {
+        if (_accountId is null || byUser.Count == 0)
+        {
+            return;
+        }
+
+        var healed = false;
+        var since = DateTimeOffset.UtcNow - TimeSpan.FromHours(24);
+        foreach (var entry in _allEntries)
+        {
+            if (!entry.IsAvatarChange ||
+                entry.Timestamp < since ||
+                !entry.HasAvatarName ||
+                !string.IsNullOrWhiteSpace(entry.AvatarAuthor) ||
+                string.IsNullOrWhiteSpace(entry.UserId) ||
+                !byUser.TryGetValue(entry.UserId, out var logged) ||
+                string.IsNullOrWhiteSpace(logged.Author) ||
+                !ImageUrlHelper.SameAvatarName(entry.EffectiveAvatarName, logged.AvatarName))
+            {
+                continue;
+            }
+
+            entry.AvatarAuthor = logged.Author;
+            healed = true;
+        }
+
+        if (healed)
+        {
+            SaveHistory();
+            QueueVisibleAvatarLookups();
+        }
     }
 
     /// <summary>

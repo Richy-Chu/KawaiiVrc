@@ -496,6 +496,27 @@ public class InstanceActivityTests
     }
 
     [Fact]
+    public void AnAvatarCreatorThatArrivesLaterRebuildsTheInstanceRow()
+    {
+        var feed = new InstanceActivityFeed();
+        feed.SelectedActivityFilter = feed.ActivityFilters.Single(option => option.Key == "avatar");
+        feed.Apply(new[] { AvatarRow("Someone", "Miruu", string.Empty, 2) });
+
+        var before = Assert.Single(feed.Activity);
+        Assert.Equal(string.Empty, before.AvatarAuthor);
+
+        // VRChat's unpack line names the creator after the switch row was already recorded.
+        // The row has to be rebuilt, not reused as unchanged, or the avatar filter keeps the
+        // switch's empty creator and can never look the avatar up.
+        feed.Apply(new[] { AvatarRow("Someone", "Miruu", "Twilight", 2) });
+
+        var after = Assert.Single(feed.Activity);
+        Assert.NotSame(before, after);
+        Assert.Equal("Twilight", after.AvatarAuthor);
+        Assert.Equal("Twilight", after.AvatarEntry!.AvatarAuthor);
+    }
+
+    [Fact]
     public void TheAvatarFilterKeepsOnlyAvatarChanges()
     {
         var feed = new InstanceActivityFeed();
