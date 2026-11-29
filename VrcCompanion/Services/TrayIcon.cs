@@ -30,9 +30,10 @@ public sealed class TrayIcon : IDisposable
     private const uint TpmReturnCommand = 0x0100;
 
     private const int CommandOpen = 1;
-    private const int CommandLock = 2;
-    private const int CommandPanic = 3;
-    private const int CommandExit = 4;
+    private const int CommandSidebar = 2;
+    private const int CommandLock = 3;
+    private const int CommandPanic = 4;
+    private const int CommandExit = 5;
 
     private HwndSource? _source;
     private IntPtr _icon;
@@ -40,6 +41,9 @@ public sealed class TrayIcon : IDisposable
     private readonly uint _id = 1;
 
     public event Action? OpenRequested;
+
+    /// <summary>The compact sidebar, which the tray can open beside the window.</summary>
+    public event Action? SidebarRequested;
 
     public event Action? LockRequested;
 
@@ -159,6 +163,7 @@ public sealed class TrayIcon : IDisposable
         try
         {
             AppendMenu(menu, MfString, CommandOpen, "Open KawaiiVrc");
+            AppendMenu(menu, MfString, CommandSidebar, "Sidebar");
             AppendMenu(menu, MfString, CommandLock, "Lock");
             AppendMenu(menu, MfString, CommandPanic, "Panic");
             AppendMenu(menu, MfSeparator, 0, null);
@@ -181,6 +186,9 @@ public sealed class TrayIcon : IDisposable
             {
                 case CommandOpen:
                     OpenRequested?.Invoke();
+                    break;
+                case CommandSidebar:
+                    SidebarRequested?.Invoke();
                     break;
                 case CommandLock:
                     LockRequested?.Invoke();

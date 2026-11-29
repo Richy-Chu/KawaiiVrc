@@ -93,7 +93,7 @@ public partial class MainWindow : Window
         if (TestHooks.AllowDesktopIntegration)
         {
             InitializeDesktopShell();
-            _viewModel.ToggleMainWindowRequested += ToggleWindowFromTray;
+            _viewModel.ShowMainWindowRequested += ShowMainWindow;
             _viewModel.HideMainWindowRequested += HideToTray;
             _viewModel.LockStateChanged += ApplyLockState;
             _viewModel.HotkeysChanged += ApplyHotkeys;

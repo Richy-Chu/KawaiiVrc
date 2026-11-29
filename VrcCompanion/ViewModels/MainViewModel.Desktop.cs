@@ -49,8 +49,11 @@ public sealed partial class MainViewModel
     private string _newRuleStatus = "busy";
     private int _newRuleFriends = 1;
 
-    /// <summary>Raised when a gesture or the tray asks to hide/show the main window.</summary>
-    public event Action? ToggleMainWindowRequested;
+    /// <summary>
+    /// Raised when something must land on screen - a profile opened from the
+    /// sidebar or a toast - so the window is shown, never toggled away.
+    /// </summary>
+    public event Action? ShowMainWindowRequested;
 
     /// <summary>Raised by panic and the tray's Exit item.</summary>
     public event Action? HideMainWindowRequested;
@@ -137,7 +140,7 @@ public sealed partial class MainViewModel
         UnlockCommand = Track(new RelayCommand<string>(pin => TryUnlock(pin)));
         PanicCommand = Track(new AsyncRelayCommand(PanicAsync, () => !IsBusy));
         OpenMainWindowCommand = Track(new RelayCommand(OpenMainWindow));
-        OpenAlertsCommand = Track(new RelayCommand(() => SelectedSection = Sections.First(section => section.Key == "settings")));
+        OpenAlertsCommand = Track(new RelayCommand(OpenAlertSettings));
         ToggleCompactCommand = Track(new RelayCommand(() => SetCompactMode(!_compactMode)));
         BackupNowCommand = Track(new AsyncRelayCommand(BackupNowAsync, () => !IsBusy));
         RestoreBackupCommand = Track(new AsyncRelayCommand(RestoreBackupAsync, () => !IsBusy));
@@ -289,8 +292,8 @@ public sealed partial class MainViewModel
 
     public bool IntegrationRunning => _integrationApi.IsRunning;
 
-    /// <summary>Opens the main window; the tray and the sidebar both use it.</summary>
-    public void OpenMainWindow() => ToggleMainWindowRequested?.Invoke();
+    /// <summary>Brings the main window on screen; the sidebar's open button uses it.</summary>
+    public void OpenMainWindow() => ShowMainWindowRequested?.Invoke();
 
     public void HideMainWindow() => HideMainWindowRequested?.Invoke();
 
@@ -319,6 +322,8 @@ public sealed partial class MainViewModel
         }
 
         CloseCompactWindow();
+        // A toast over the cover would show the names the lock is hiding.
+        _toasts.CloseAll();
         IsLocked = true;
     }
 
@@ -486,6 +491,23 @@ public sealed partial class MainViewModel
         set => SetProperty(ref _newRuleFriends, Math.Max(1, value));
     }
 
+    private string _newRuleStart = "22:00";
+    private string _newRuleEnd = "08:00";
+
+    /// <summary>Local start of a scheduled rule's window ("HH:mm").</summary>
+    public string NewRuleStart
+    {
+        get => _newRuleStart;
+        set => SetProperty(ref _newRuleStart, value ?? string.Empty);
+    }
+
+    /// <summary>Local end of a scheduled rule's window ("HH:mm").</summary>
+    public string NewRuleEnd
+    {
+        get => _newRuleEnd;
+        set => SetProperty(ref _newRuleEnd, value ?? string.Empty);
+    }
+
     public ObservableCollection<string> StatusRuleConditions { get; } = new()
     {
         "alone",
@@ -518,7 +540,9 @@ public sealed partial class MainViewModel
             },
             When = _newRuleWhen,
             Status = _newRuleStatus,
-            MinFriends = _newRuleFriends
+            MinFriends = _newRuleFriends,
+            StartTime = string.IsNullOrWhiteSpace(_newRuleStart) ? "22:00" : _newRuleStart.Trim(),
+            EndTime = string.IsNullOrWhiteSpace(_newRuleEnd) ? "08:00" : _newRuleEnd.Trim()
         };
         StatusRules.Add(rule);
         SaveStatusRules();
@@ -813,7 +837,7 @@ public sealed partial class MainViewModel
             userId = message.UserId
         });
 
-        if (_settings.AlertsToast)
+        if (_settings.AlertsToast && !IsLocked)
         {
             _toasts.Enabled = true;
             _toasts.Seconds = _settings.AlertsToastSeconds;
@@ -855,20 +879,25 @@ public sealed partial class MainViewModel
             return;
         }
 
-        ToggleMainWindowRequested?.Invoke();
+        ShowMainWindowRequested?.Invoke();
         if (!string.IsNullOrWhiteSpace(message.UserId))
         {
+            // The same popup the friends list opens; a sender who is not on the
+            // friends list still gets a popup, read by id, exactly as a recent
+            // player or a group member does.
             var friend = Friends.FirstOrDefault(candidate =>
                 string.Equals(candidate.Id, message.UserId, StringComparison.Ordinal));
-            if (friend is not null)
+            if (friend is not null || message.UserId.StartsWith("usr_", StringComparison.Ordinal))
             {
-                SelectedSection = _friendsNav;
-                OpenFriendProfileCommand.Execute(friend);
+                OpenProfilePopup(
+                    message.UserId,
+                    friend?.DisplayName ?? message.Title,
+                    friend?.AvatarUrl ?? string.Empty);
                 return;
             }
 
-            SelectedSection = _notificationsNav;
-            return;
+            // A group invite names a group, which has no profile popup; its
+            // notification row is where the invite can be answered.
         }
 
         SelectedSection = _notificationsNav;
@@ -1026,6 +1055,11 @@ public sealed partial class MainViewModel
         await LaunchLocationAsync(item.JoinLocation, DefaultLaunchMode, ActiveLaunchArguments).ConfigureAwait(true);
     }
 
+    /// <summary>
+    /// Opens the app's world dialog for a pinned world, the same one a world row
+    /// opens: details, public instances, join and invite all live there. A search
+    /// would have made the reader pick the world a second time.
+    /// </summary>
     private void OpenPinnedWorld(PinnedWorldItem item)
     {
         var existing = Worlds.FirstOrDefault(world =>
@@ -1036,9 +1070,39 @@ public sealed partial class MainViewModel
             return;
         }
 
-        SelectedSection = Sections.First(section => section.Key == "worlds");
-        WorldQuery = item.WorldId;
-        _ = SearchWorldsAsync(item.WorldId).ConfigureAwait(true);
+        // With an instance to point at, the dialog opens with that instance pinned
+        // at the top of its list; without one, it still opens the same dialog.
+        if (!string.IsNullOrWhiteSpace(item.JoinLocation) &&
+            LaunchService.GetWorldIdFromLocation(item.JoinLocation) is not null)
+        {
+            _ = OpenWorldDetailsForLocationAsync(item.JoinLocation);
+            return;
+        }
+
+        _ = OpenContinuityWorldAsync(item.WorldId);
+    }
+
+    /// <summary>
+    /// Settings → Alerts, for the sidebar's Alerts button and anything else that
+    /// offers to change what the app tells you. The tab index matches the
+    /// SettingsTemplate order (System, Interface, Social, Browser, Advanced, Alerts…).
+    /// </summary>
+    private void OpenAlertSettings()
+    {
+        SelectedSection = Sections.First(section => section.Key == "settings");
+        SettingsTabIndex = SettingsAlertsTabIndex;
+    }
+
+    /// <summary>The Alerts tab's position in the settings tab strip.</summary>
+    public const int SettingsAlertsTabIndex = 5;
+
+    private int _settingsTabIndex;
+
+    /// <summary>The settings tab strip's selection, so a button can open one tab.</summary>
+    public int SettingsTabIndex
+    {
+        get => _settingsTabIndex;
+        set => SetProperty(ref _settingsTabIndex, Math.Max(0, value));
     }
 
     // ------------------------------------------------------------- backup

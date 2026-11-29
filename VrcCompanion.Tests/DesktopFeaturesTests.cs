@@ -3,6 +3,11 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
 using Microsoft.Data.Sqlite;
 using VrcCompanion.Models;
 using VrcCompanion.Services;
@@ -595,5 +600,90 @@ public sealed class MediaFavoritesTests
         {
             Directory.Delete(folder, recursive: true);
         }
+    }
+}
+
+/// <summary>
+/// The desktop features are meant to drive the app's own screens, not a copy:
+/// a person opens the profile popup the friends list opens, the sidebar's Alerts
+/// button lands on the Alerts tab, and a rule saved from the window keeps the
+/// hours the reader typed.
+/// </summary>
+[Collection(Seams.Collection)]
+[ResetSeams]
+public sealed class DesktopWiringTests
+{
+    [Fact]
+    public void AProfileFromTheSidebarOpensTheInAppPopupAndSurfacesTheWindow()
+    {
+        WpfTestHost.Run(() =>
+        {
+            using var api = new VrcApiClient(null, new OfflineHandler());
+            using var shell = new MainViewModel(api);
+            TestHooks.SetCurrentUser(shell, new VrcUser { Id = "usr_me", DisplayName = "Me" });
+            TestHooks.SetLoggedIn(shell);
+
+            var shown = 0;
+            shell.ShowMainWindowRequested += () => shown++;
+
+            var friend = new FriendItem(new VrcUser { Id = "usr_friend", DisplayName = "Tree Bear" });
+            shell.OpenFriendProfilePopupCommand.Execute(friend);
+
+            Settle.Until(
+                () => shell.SelectedFriendDetail is { } detail &&
+                      string.Equals(detail.Id, "usr_friend", StringComparison.Ordinal),
+                "the sidebar never opened the in-app profile popup");
+
+            Assert.True(shell.HasSelectedFriend);
+            Assert.Equal(1, shown);
+        });
+    }
+
+    [Fact]
+    public void TheAlertsButtonOpensTheAlertsSettingsTab()
+    {
+        WpfTestHost.Run(() =>
+        {
+            using var api = new VrcApiClient(null, new OfflineHandler());
+            using var shell = new MainViewModel(api);
+
+            shell.OpenAlertsCommand.Execute(null);
+
+            Assert.Equal("settings", shell.SelectedSection.Key);
+            Assert.Equal(MainViewModel.SettingsAlertsTabIndex, shell.SettingsTabIndex);
+        });
+    }
+
+    [Fact]
+    public void AScheduledRuleKeepsTheHoursTheReaderTyped()
+    {
+        WpfTestHost.Run(() =>
+        {
+            using var api = new VrcApiClient(null, new OfflineHandler());
+            using var shell = new MainViewModel(api);
+
+            shell.NewRuleWhen = "schedule";
+            shell.NewRuleStatus = "join me";
+            shell.NewRuleStart = "21:30";
+            shell.NewRuleEnd = "06:45";
+            shell.AddStatusRuleCommand.Execute(null);
+
+            var rule = Assert.Single(shell.StatusRules);
+            Assert.Equal("schedule", rule.When);
+            Assert.Equal("21:30", rule.StartTime);
+            Assert.Equal("06:45", rule.EndTime);
+            Assert.Contains("21:30", rule.Summary);
+        });
+    }
+
+    private sealed class OfflineHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+            => Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+            {
+                Content = new StringContent("""{"error":{"message":"offline"}}""")
+            });
     }
 }

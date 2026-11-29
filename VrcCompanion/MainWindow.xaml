@@ -2136,7 +2136,25 @@
                                                        FontSize="11"
                                                        Foreground="{StaticResource AccentHoverBrush}"
                                                        HorizontalAlignment="Right"
-                                                       VerticalAlignment="Center" />
+                                                       VerticalAlignment="Center"
+                                                       Margin="0,0,24,0" />
+                                            <Button Width="20" Height="20"
+                                                    HorizontalAlignment="Right"
+                                                    VerticalAlignment="Center"
+                                                    Background="Transparent"
+                                                    BorderThickness="0"
+                                                    Padding="0"
+                                                    Cursor="Hand"
+                                                    ToolTip="Pin this world: its public instances and friends show in the rail above"
+                                                    Command="{Binding DataContext.TogglePinnedWorldCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                    CommandParameter="{Binding}">
+                                                <TextBlock Text="{Binding PinGlyph}"
+                                                           FontFamily="Segoe MDL2 Assets"
+                                                           FontSize="11"
+                                                           Foreground="{StaticResource VioletBrush}"
+                                                           HorizontalAlignment="Center"
+                                                           VerticalAlignment="Center" />
+                                            </Button>
                                         </Grid>
                                     </StackPanel>
                                 </Button>
@@ -2195,6 +2213,7 @@
         <!-- ========================================================= -->
         <DataTemplate x:Key="SettingsTemplate">
             <TabControl Style="{StaticResource SettingsTabControl}"
+                        SelectedIndex="{Binding SettingsTabIndex, Mode=TwoWay}"
                         Margin="16,2,12,12">
 
                 <!-- System: the account the app is signed in with. -->
@@ -2842,6 +2861,13 @@
                                     <TextBlock Text="A rule that starts with the words 'with friends' also reads the number below."
                                                Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,8,0,0" />
                                     <TextBox Text="{Binding NewRuleFriends, UpdateSourceTrigger=LostFocus}" Width="70" HorizontalAlignment="Left" Margin="0,6,0,0" Style="{StaticResource InputBox}" />
+                                    <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                        <TextBlock Text="Scheduled between" Style="{StaticResource MutedText}" VerticalAlignment="Center" />
+                                        <TextBox Text="{Binding NewRuleStart, UpdateSourceTrigger=LostFocus}" Width="64" Margin="8,0,0,0" Style="{StaticResource InputBox}" Tag="22:00" />
+                                        <TextBlock Text="and" Style="{StaticResource MutedText}" VerticalAlignment="Center" Margin="6,0" />
+                                        <TextBox Text="{Binding NewRuleEnd, UpdateSourceTrigger=LostFocus}" Width="64" Style="{StaticResource InputBox}" Tag="08:00" />
+                                        <TextBlock Text="(local time)" Style="{StaticResource MutedText}" VerticalAlignment="Center" Margin="8,0,0,0" />
+                                    </StackPanel>
                                 </StackPanel>
                             </Border>
 

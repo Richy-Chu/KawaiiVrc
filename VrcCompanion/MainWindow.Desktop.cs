@@ -97,7 +97,10 @@ public partial class MainWindow
             return;
         }
 
-        _trayIcon.OpenRequested += ShowMainWindow;
+        // A click on the icon raises the window when it is behind something and
+        // tucks it away when it is the window you are already looking at.
+        _trayIcon.OpenRequested += ToggleWindowFromTray;
+        _trayIcon.SidebarRequested += () => _viewModel.ToggleCompactCommand.Execute(null);
         _trayIcon.LockRequested += _viewModel.LockNow;
         _trayIcon.PanicRequested += () => _ = _viewModel.PanicAsync();
         _trayIcon.ExitRequested += ExitFromTray;

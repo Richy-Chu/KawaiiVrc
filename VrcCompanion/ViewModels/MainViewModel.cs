@@ -728,6 +728,9 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
         OpenFriendProfileCommand = Track(new RelayCommand<FriendItem>(
             OpenFriendProfile,
             friend => friend is not null));
+        OpenFriendProfilePopupCommand = Track(new RelayCommand<FriendItem>(
+            friend => OpenProfilePopup(friend.Id, friend.DisplayName, friend.AvatarUrl),
+            friend => friend is not null && !string.IsNullOrWhiteSpace(friend.Id)));
         CopyFriendLocationCommand = Track(new RelayCommand<FriendItem>(
             CopyFriendLocation,
             friend => friend is not null && LaunchService.IsLocation(friend.Location)));
@@ -2741,6 +2744,9 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
     public AsyncRelayCommand SendDeclineWithMessageCommand { get; }
     public RelayCommand CancelResponseComposerCommand { get; }
     public RelayCommand<FriendItem> OpenFriendProfileCommand { get; }
+
+    /// <summary>Opens the in-app profile popup, not the browser page.</summary>
+    public RelayCommand<FriendItem> OpenFriendProfilePopupCommand { get; }
     public RelayCommand<FriendItem> CopyFriendLocationCommand { get; }
     public RelayCommand<FriendItem> CopyFriendUserIdCommand { get; }
     public RelayCommand<FriendItem> CopyFriendProfileLinkCommand { get; }
@@ -4655,6 +4661,7 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
             .Select(world => new WorldItem(world)
             {
                 IsFavorite = _favoriteWorlds.Contains(world.Id),
+                IsPinned = _settings.PinnedWorldIds.Contains(world.Id, StringComparer.Ordinal),
                 IsCurrentWorld = !string.IsNullOrWhiteSpace(currentWorldId) &&
                                  string.Equals(world.Id, currentWorldId, StringComparison.OrdinalIgnoreCase)
             })
@@ -8643,6 +8650,22 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
         UpdateUnreadState();
         HydrateBoopAttachments(Notifications);
         HydrateGroupMetadata(Notifications);
+    }
+
+    /// <summary>
+    /// Opens the app's own profile popup for anyone - a friend row, a social row,
+    /// a toast or the sidebar - and brings the window forward first, because the
+    /// popup lives on the window and would otherwise open behind a hidden window.
+    /// </summary>
+    internal void OpenProfilePopup(string userId, string displayName, string avatarUrl = "")
+    {
+        if (string.IsNullOrWhiteSpace(userId))
+        {
+            return;
+        }
+
+        ShowMainWindowRequested?.Invoke();
+        OpenUserProfile(userId, displayName, avatarUrl);
     }
 
     private void OpenFriendProfile(FriendItem? friend)

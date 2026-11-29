@@ -12,7 +12,7 @@ newer SDK may be the local default: to check SDK 8 compatibility, write a `globa
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.181**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.182**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -128,6 +128,39 @@ file inline and never freed it.
 
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
+
+### What 1.0.182 changed
+
+- **The desktop features act on the app, not beside it.** 1.0.181's sidebar and toasts called
+  `OpenFriendProfileCommand`, which is the *open in browser* command - a click left the app for
+  vrchat.com. `MainViewModel.OpenProfilePopup(userId, displayName, avatarUrl)` shows the window and
+  then opens `OpenUserProfile` (the same `FriendProfileOverlay` the friends list opens, read by id, so
+  a non-friend still gets a popup). `OpenFriendProfilePopupCommand` is the command form for XAML
+  (`CompactWindow`'s rows); `ActivateAlert` calls it for a clicked toast; the browser command stays on
+  the profile menu.
+- **Showing the window is its own event.** `ShowMainWindowRequested` (wired to `ShowMainWindow` in
+  `MainWindow.Desktop.cs`) replaces the toggle in `OpenMainWindow` and `ActivateAlert`, so opening a
+  profile from the sidebar raises the window instead of hiding it when it was already active. The
+  toggle stays where it belongs: the tray click and the toggle hotkey. The tray menu gained a Sidebar
+  item (`TrayIcon.SidebarRequested`) that runs `ToggleCompactCommand`.
+- **Pinned worlds open the world dialog.** `OpenPinnedWorld` called `SearchWorldsAsync`, which made the
+  reader pick the world again; it now calls `OpenWorldDetailsForLocationAsync(item.JoinLocation)` (the
+  instance pinned) or `OpenContinuityWorldAsync(item.WorldId)`. `PublishWorldsPage` sets `IsPinned`
+  from `_settings.PinnedWorldIds`, and every world card has a pin button bound to
+  `TogglePinnedWorldCommand`.
+- **The Alerts button opens the Alerts tab.** The settings strip binds `SelectedIndex` to
+  `MainViewModel.SettingsTabIndex`; `OpenAlertsCommand` selects `MainViewModel.SettingsAlertsTabIndex`
+  (5). Do not reorder the tabs in `SettingsTemplate` without updating that constant.
+- **Scheduled status rules keep their hours.** `NewRuleStart`/`NewRuleEnd` feed `StatusRule.StartTime`/
+  `EndTime` in `AddStatusRule`; before this every scheduled rule ran 22:00-08:00 whatever the reader
+  wanted.
+- **A locked interface shows no toasts.** `LockNow` closes the toasts on screen and `Announce` skips
+  the toast channel while `IsLocked`; the cover would otherwise be decorated with the names it hides.
+  Speech, the webhook and the integration API still run behind the cover.
+- **Tests: 1230.** `DesktopWiringTests` (in `DesktopFeaturesTests.cs`) pins the three paths that broke:
+  `AProfileFromTheSidebarOpensTheInAppPopupAndSurfacesTheWindow` (popup opens by id and
+  `ShowMainWindowRequested` fires once), `TheAlertsButtonOpensTheAlertsSettingsTab`,
+  `AScheduledRuleKeepsTheHoursTheReaderTyped`.
 
 ### What 1.0.181 changed
 

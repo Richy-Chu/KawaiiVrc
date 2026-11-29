@@ -114,7 +114,7 @@
                                 HorizontalContentAlignment="Stretch"
                                 Padding="0"
                                 ToolTip="{Binding DisplayName}"
-                                Command="{Binding DataContext.OpenFriendProfileCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                Command="{Binding DataContext.OpenFriendProfilePopupCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                 CommandParameter="{Binding}">
                             <Grid>
                                 <Grid.ColumnDefinitions>
