@@ -1924,10 +1924,11 @@
                 </Border>
 
                 <!-- Pinned worlds: a compact rail, so pinning one never pushes the world list off screen. -->
-                <Border Style="{StaticResource Card}" Padding="14,10" Margin="0,0,0,10"
-                        Visibility="{Binding PinnedWorldsViewModel.ShowRail, Converter={StaticResource BoolToVis}}">
+                <Border Style="{StaticResource Card}" Padding="12,8" Margin="0,0,0,8"
+                        Visibility="{Binding PinnedWorldsViewModel.ShowRail, Converter={StaticResource BoolToVis}}"
+                        ToolTip="Your pinned worlds. The rail scrolls sideways; pin from the field below.">
                     <StackPanel>
-                        <Grid Margin="0,0,0,8">
+                        <Grid Margin="0,0,0,6">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
@@ -1963,52 +1964,55 @@
                                 </ItemsControl.ItemsPanel>
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
-                                        <Border Width="238" Margin="0,0,8,0" CornerRadius="11" Background="{StaticResource PanelAltBrush}"
-                                                BorderBrush="{StaticResource SoftBorderBrush}" BorderThickness="1" Padding="9,8">
-                                            <StackPanel>
-                                                <Grid>
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" />
-                                                    </Grid.ColumnDefinitions>
-                                                    <Border Width="32" Height="32" CornerRadius="8" ClipToBounds="True" Background="{StaticResource InputBrush}">
-                                                        <Grid>
-                                                            <TextBlock Text="{Binding Initial}" FontSize="11" Foreground="#B4A4D6" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                                            <controls:AsyncImage SourceUrl="{Binding ThumbnailUrl}" DecodeWidth="64" CornerRadius="8" />
-                                                        </Grid>
-                                                    </Border>
-                                                    <StackPanel Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="Center">
-                                                        <TextBlock Text="{Binding Name}" FontSize="11.5" FontWeight="SemiBold"
-                                                                   TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}" />
-                                                        <TextBlock Text="{Binding InstanceText}" FontSize="9.5" Foreground="#806E9C" />
-                                                        <TextBlock Text="{Binding FriendsText}" FontSize="9.5" Foreground="#34D399"
+                                        <Border Width="258" Margin="0,0,7,0" CornerRadius="10" Background="{StaticResource PanelAltBrush}"
+                                                BorderBrush="{StaticResource SoftBorderBrush}" BorderThickness="1" Padding="8,6">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <Border Width="28" Height="28" CornerRadius="7" ClipToBounds="True" Background="{StaticResource InputBrush}">
+                                                    <Grid>
+                                                        <TextBlock Text="{Binding Initial}" FontSize="10" Foreground="#B4A4D6" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                        <controls:AsyncImage SourceUrl="{Binding ThumbnailUrl}" DecodeWidth="64" CornerRadius="7" />
+                                                    </Grid>
+                                                </Border>
+                                                <StackPanel Grid.Column="1" Margin="7,0,6,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding Name}" FontSize="11" FontWeight="SemiBold"
+                                                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}" />
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <TextBlock Text="{Binding InstanceText}" FontSize="9" Foreground="#806E9C" />
+                                                        <TextBlock Text="{Binding FriendsText}" FontSize="9" Foreground="#34D399"
+                                                                   Margin="6,0,0,0"
                                                                    TextTrimming="CharacterEllipsis"
                                                                    ToolTip="{Binding FriendsText}"
                                                                    Visibility="{Binding HasFriends, Converter={StaticResource BoolToVis}}" />
                                                     </StackPanel>
-                                                </Grid>
-                                                <StackPanel Orientation="Horizontal" Margin="0,7,0,0">
-                                                    <Button Style="{StaticResource SmallButton}" Content="Join"
+                                                </StackPanel>
+                                                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <Button Style="{StaticResource SmallButton}" Content="Join" Padding="8,3" FontSize="10"
                                                             Command="{Binding JoinCommand}" CommandParameter="{Binding}" />
-                                                    <Button Style="{StaticResource SmallButton}" Content="Open" Margin="6,0,0,0"
+                                                    <Button Style="{StaticResource GhostButton}" Content="Open" Padding="6,3" FontSize="10" Margin="2,0,0,0"
                                                             Command="{Binding OpenCommand}" CommandParameter="{Binding}" />
-                                                    <Button Style="{StaticResource GhostButton}" Content="Unpin" Padding="7,3" FontSize="10" Margin="6,0,0,0"
+                                                    <Button Style="{StaticResource GhostButton}" Content="Unpin" Padding="6,3" FontSize="10" Margin="2,0,0,0"
                                                             Command="{Binding UnpinCommand}" CommandParameter="{Binding}" />
                                                 </StackPanel>
-                                            </StackPanel>
+                                            </Grid>
                                         </Border>
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>
                         </ScrollViewer>
 
-                        <Grid Margin="0,8,0,0">
+                        <Grid Margin="0,6,0,0">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <Grid>
                                 <TextBox Style="{StaticResource InputBox}"
-                                         Height="32"
+                                         Height="28"
                                          Padding="10,0"
                                          VerticalContentAlignment="Center"
                                          Text="{Binding PinWorldInput, UpdateSourceTrigger=PropertyChanged}" />
@@ -2039,8 +2043,9 @@
 
                 <Border Grid.Row="1"
                         Style="{StaticResource Card}"
-                        Padding="16,13"
-                        Margin="0,0,0,10">
+                        Padding="12,9"
+                        Margin="0,0,0,8"
+                        ToolTip="Paste a vrchat:// launch link, vrch.at short link, full world:instance location, or instance ID.">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
@@ -2051,9 +2056,6 @@
                                 <TextBlock Text="&#xE8AB;" FontFamily="Segoe MDL2 Assets" FontSize="13" Foreground="{StaticResource GreenBrush}" VerticalAlignment="Center" />
                                 <TextBlock Text="Quick join an instance" Style="{StaticResource SectionTitle}" Margin="8,0,0,0" />
                             </StackPanel>
-                            <TextBlock Text="Paste a vrchat:// launch link, vrch.at short link, full world:instance location, or instance ID."
-                                       Style="{StaticResource MutedText}"
-                                       Margin="0,4,0,9" />
                             <Grid>
                                 <TextBox x:Name="QuickJoinBox"
                                          Style="{StaticResource InputBox}"
@@ -3031,6 +3033,15 @@
                                                     <TextBlock Text="{Binding ReuploadTargetText}"
                                                                Style="{StaticResource MutedText}"
                                                                TextWrapping="Wrap" />
+                                                    <Button Style="{StaticResource SecondaryButton}"
+                                                            Content="Switch to this account"
+                                                            HorizontalAlignment="Left"
+                                                            Padding="11,5"
+                                                            FontSize="10.5"
+                                                            Margin="0,6,0,0"
+                                                            Command="{Binding MultiAccountViewModel.SwitchAccountCommand}"
+                                                            CommandParameter="{Binding ReuploadTarget.AccountId}"
+                                                            Visibility="{Binding ReuploadAccountMatches, Converter={StaticResource InverseBoolToVis}}" />
                                                     <TextBlock Text="{Binding ReuploadSummaryText}"
                                                                Style="{StaticResource MutedText}"
                                                                TextWrapping="Wrap"
@@ -3099,6 +3110,48 @@
                                                                         Command="{Binding MarkReuploadedCommand}"
                                                                         Margin="0,0,8,6" />
                                                             </WrapPanel>
+
+                                                            <!-- The real restore: the saved PNG is uploaded to an avatar the
+                                                                 signed-in account owns, the way VRCX changes an avatar image. -->
+                                                            <Border BorderBrush="{StaticResource SoftBorderBrush}"
+                                                                    BorderThickness="0,1,0,0"
+                                                                    Margin="0,12,0,0"
+                                                                    Padding="0,10,0,0">
+                                                                <StackPanel>
+                                                                    <TextBlock Text="Restore this picture onto" Style="{StaticResource FieldLabel}" />
+                                                                    <Grid>
+                                                                        <Grid.ColumnDefinitions>
+                                                                            <ColumnDefinition Width="*" />
+                                                                            <ColumnDefinition Width="Auto" />
+                                                                        </Grid.ColumnDefinitions>
+                                                                        <ComboBox ItemsSource="{Binding ReuploadTargetAvatars}"
+                                                                                  SelectedItem="{Binding ReuploadTargetAvatar, Mode=TwoWay}"
+                                                                                  DisplayMemberPath="Label"
+                                                                                  MinHeight="30" />
+                                                                        <Button Grid.Column="1"
+                                                                                Style="{StaticResource SecondaryButton}"
+                                                                                Content="Load my avatars"
+                                                                                Padding="10,5"
+                                                                                Margin="8,0,0,0"
+                                                                                Command="{Binding LoadReuploadTargetsCommand}" />
+                                                                    </Grid>
+                                                                    <CheckBox Content="Also put the saved name back"
+                                                                              Style="{StaticResource FriendlyCheckBox}"
+                                                                              IsChecked="{Binding ReuploadAlsoRename}"
+                                                                              Margin="0,8,0,0" />
+                                                                    <Button Style="{StaticResource PrimaryButton}"
+                                                                            Content="Upload picture to this avatar"
+                                                                            HorizontalAlignment="Left"
+                                                                            Padding="14,7"
+                                                                            FontSize="11.5"
+                                                                            Margin="0,9,0,0"
+                                                                            Command="{Binding ApplyAvatarUploadCommand}" />
+                                                                    <TextBlock Text="{Binding ReuploadUploadStatus}"
+                                                                               Style="{StaticResource MutedText}"
+                                                                               TextWrapping="Wrap"
+                                                                               Margin="0,6,0,0" />
+                                                                </StackPanel>
+                                                            </Border>
                                                         </StackPanel>
                                                     </Border>
 
@@ -7126,6 +7179,7 @@
 
         <!-- Social: what the local instance history adds up to. Read-only. -->
         <DataTemplate x:Key="SocialTemplate">
+            <Grid>
             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="26,2,14,0">
                 <StackPanel Margin="0,0,12,20">
                     <Border Style="{StaticResource Card}" Margin="0,0,0,14">
@@ -7137,12 +7191,35 @@
                             <StackPanel>
                                 <TextBlock Text="Social" Style="{StaticResource SectionTitle}" />
                                 <TextBlock Text="{Binding SocialViewModel.StatusText}" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                                <!-- A fixed row of ranges instead of a text box: the box clipped
+                                     its digits as soon as the window got narrow. -->
+                                <StackPanel Orientation="Horizontal" Margin="0,9,0,0">
+                                    <TextBlock Text="Range" Style="{StaticResource MutedText}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                    <ItemsControl ItemsSource="{Binding SocialRangeOptions}">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <WrapPanel />
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Button Style="{StaticResource SecondaryButton}"
+                                                        Content="{Binding Label}"
+                                                        Padding="9,4"
+                                                        FontSize="10.5"
+                                                        Margin="0,0,6,0"
+                                                        Command="{Binding DataContext.SelectSocialRangeCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                        CommandParameter="{Binding Days}" />
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </StackPanel>
                             </StackPanel>
-                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                <TextBlock Text="Days" Style="{StaticResource MutedText}" VerticalAlignment="Center" Margin="0,0,8,0" />
-                                <TextBox Text="{Binding SocialRangeDays, UpdateSourceTrigger=LostFocus}" Width="56" Style="{StaticResource InputBox}" />
-                                <Button Style="{StaticResource SecondaryButton}" Content="Refresh" Command="{Binding RefreshSocialCommand}" Margin="10,0,0,0" />
-                            </StackPanel>
+                            <Button Grid.Column="1"
+                                    Style="{StaticResource SecondaryButton}"
+                                    Content="Refresh"
+                                    VerticalAlignment="Top"
+                                    Command="{Binding RefreshSocialCommand}" />
                         </Grid>
                     </Border>
 
@@ -7182,18 +7259,19 @@
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
                                         <!-- The per-day total is the number the page is read for, so it is legible: bold, 12 px, full text colour. -->
-                                        <StackPanel HorizontalAlignment="Center">
+                                        <StackPanel HorizontalAlignment="Center" ToolTip="{Binding TimeText}">
                                             <TextBlock Text="{Binding TimeText}"
-                                                       FontSize="12"
-                                                       FontWeight="SemiBold"
+                                                       FontSize="13.5"
+                                                       FontWeight="Bold"
                                                        Foreground="{StaticResource TextBrush}"
                                                        HorizontalAlignment="Center"
+                                                       TextTrimming="CharacterEllipsis"
                                                        Margin="0,0,0,6" />
-                                            <Rectangle Width="30" Height="{Binding BarHeight}" RadiusX="5" RadiusY="5" Fill="{StaticResource AccentBrush}" VerticalAlignment="Bottom" />
+                                            <Rectangle Width="34" Height="{Binding BarHeight}" RadiusX="6" RadiusY="6" Fill="{StaticResource AccentBrush}" VerticalAlignment="Bottom" />
                                             <TextBlock Text="{Binding Label}"
-                                                       FontSize="11.5"
+                                                       FontSize="12"
                                                        FontWeight="SemiBold"
-                                                       Foreground="#B4A4D6"
+                                                       Foreground="#C4B3E6"
                                                        HorizontalAlignment="Center"
                                                        Margin="0,6,0,0" />
                                         </StackPanel>
@@ -7346,7 +7424,7 @@
                                                 HorizontalContentAlignment="Stretch"
                                                 Padding="0"
                                                 Margin="0,0,0,4"
-                                                ToolTip="Open this world"
+                                                ToolTip="See who was in this session"
                                                 Command="{Binding DataContext.SocialViewModel.OpenSessionCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                                 CommandParameter="{Binding}">
                                             <Grid>
@@ -7382,6 +7460,139 @@
                                Style="{StaticResource MutedText}" TextWrapping="Wrap" />
                 </StackPanel>
             </ScrollViewer>
+
+                <!-- One session, opened: who was in that instance, with Previous/Next -->
+                <Border x:Name="SocialSessionOverlay"
+                        Background="#C40B0714"
+                        Panel.ZIndex="40"
+                        Visibility="{Binding SocialViewModel.HasOpenSession, Converter={StaticResource BoolToVis}}">
+                    <Border Style="{StaticResource Card}"
+                            MaxWidth="720"
+                            Margin="34"
+                            VerticalAlignment="Center"
+                            HorizontalAlignment="Center"
+                            Background="{StaticResource PanelBrush}">
+                        <StackPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Border Width="48" Height="48" CornerRadius="12" Background="#1E1738" ClipToBounds="True" VerticalAlignment="Center">
+                                    <controls:AsyncImage SourceUrl="{Binding SocialViewModel.SessionWorldThumbnailUrl}" DecodeWidth="96" CornerRadius="12" />
+                                </Border>
+                                <StackPanel Grid.Column="1" Margin="12,0,10,0" VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding SocialViewModel.SessionWorldName}"
+                                               FontSize="16" FontWeight="SemiBold"
+                                               Foreground="{StaticResource TextBrush}"
+                                               TextTrimming="CharacterEllipsis" />
+                                    <TextBlock FontSize="11" Foreground="{StaticResource MutedBrush}" Margin="0,3,0,0">
+                                        <Run Text="{Binding SocialViewModel.SessionWhenText}" />
+                                        <Run Text=" · " />
+                                        <Run Text="{Binding SocialViewModel.SessionDurationText}" FontWeight="SemiBold" />
+                                        <Run Text=" · " />
+                                        <Run Text="{Binding SocialViewModel.SessionIndexText}" />
+                                    </TextBlock>
+                                </StackPanel>
+                                <Button Grid.Column="2"
+                                        Style="{StaticResource GhostButton}"
+                                        Content="Close"
+                                        VerticalAlignment="Top"
+                                        Command="{Binding SocialViewModel.CloseSessionCommand}" />
+                            </Grid>
+
+                            <TextBlock Text="{Binding SocialViewModel.SessionPeopleTitle}"
+                                       Style="{StaticResource SectionTitle}"
+                                       Margin="0,16,0,0" />
+                            <TextBlock Text="{Binding SocialViewModel.SessionPeopleNote}"
+                                       Style="{StaticResource MutedText}"
+                                       TextWrapping="Wrap"
+                                       Margin="0,3,0,0" />
+
+                            <ScrollViewer MaxHeight="330" VerticalScrollBarVisibility="Auto" Margin="0,10,0,0">
+                                <ItemsControl ItemsSource="{Binding SocialViewModel.SessionPeople}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Grid Margin="0,0,0,4">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <Button Cursor="Hand" Background="Transparent" BorderThickness="0"
+                                                        HorizontalContentAlignment="Stretch" Padding="0"
+                                                        ToolTip="Open their profile"
+                                                        Command="{Binding DataContext.OpenSocialSessionPersonCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                        CommandParameter="{Binding}">
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <Border Width="30" Height="30" CornerRadius="9" Background="#1E1738" ClipToBounds="True">
+                                                            <Grid>
+                                                                <TextBlock Text="{Binding Initial}" FontSize="11" Foreground="#B4A4D6" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                                <controls:AsyncImage SourceUrl="{Binding AvatarUrl}" DecodeWidth="64" CornerRadius="9" />
+                                                            </Grid>
+                                                        </Border>
+                                                        <StackPanel Grid.Column="1" Margin="9,0,6,0" VerticalAlignment="Center">
+                                                            <StackPanel Orientation="Horizontal">
+                                                                <TextBlock Text="{Binding Label}" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                                                <Border Background="{StaticResource AccentSoftBrush}"
+                                                                        CornerRadius="5" Padding="5,1" Margin="6,0,0,0"
+                                                                        VerticalAlignment="Center"
+                                                                        Visibility="{Binding SelfBadge, Converter={StaticResource StringEmptyToVis}}">
+                                                                    <TextBlock Text="{Binding SelfBadge}" FontSize="8" FontWeight="Bold" Foreground="{StaticResource AccentHoverBrush}" />
+                                                                </Border>
+                                                            </StackPanel>
+                                                            <TextBlock Text="Open profile" FontSize="9.5" Foreground="#806E9C" Margin="0,1,0,0" />
+                                                        </StackPanel>
+                                                    </Grid>
+                                                </Button>
+                                                <TextBlock Grid.Column="1"
+                                                           Text="{Binding TimeText}"
+                                                           FontSize="11.5"
+                                                           FontWeight="SemiBold"
+                                                           VerticalAlignment="Center"
+                                                           Margin="0,0,8,0" />
+                                                <Button Grid.Column="2"
+                                                        Style="{StaticResource GhostButton}"
+                                                        Content="Profile"
+                                                        Padding="7,3"
+                                                        FontSize="10"
+                                                        VerticalAlignment="Center"
+                                                        Command="{Binding DataContext.OpenSocialSessionPersonCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                        CommandParameter="{Binding}" />
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+
+                            <Grid Margin="0,14,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Button Style="{StaticResource SecondaryButton}"
+                                        Content="Previous session"
+                                        Command="{Binding SocialViewModel.PreviousSessionCommand}" />
+                                <Button Grid.Column="1"
+                                        Style="{StaticResource SecondaryButton}"
+                                        Content="Open this world"
+                                        HorizontalAlignment="Center"
+                                        Margin="8,0"
+                                        Command="{Binding SocialViewModel.OpenSessionWorldCommand}" />
+                                <Button Grid.Column="2"
+                                        Style="{StaticResource SecondaryButton}"
+                                        Content="Next session"
+                                        Command="{Binding SocialViewModel.NextSessionCommand}" />
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+                </Border>
+            </Grid>
         </DataTemplate>
 
         <DataTemplate x:Key="ContinuityTemplate">

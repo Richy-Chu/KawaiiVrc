@@ -3220,12 +3220,23 @@ public sealed class VrcApiClient : IDisposable
             ? FetchVrcndbAsync(string.Empty, limit, page, cancellationToken, indexResults)
             : Task.FromResult(new List<Avatar>());
 
+    // avtr.icu refuses a burst with 429. Without a cooldown every retry, page and
+    // keystroke asked again and the request log filled with failures.
+    private DateTimeOffset _communityCooldownUntil;
+    private static readonly TimeSpan CommunityCooldown = TimeSpan.FromSeconds(60);
+
     internal async Task<List<Avatar>> FetchCommunityAsync(
         string path,
         CancellationToken cancellationToken,
         IDictionary<string, int>? indexResults = null)
     {
         var results = new List<Avatar>();
+        if (DateTimeOffset.UtcNow < _communityCooldownUntil)
+        {
+            MarkIndexResult(indexResults, "avtr.icu", -1);
+            return results;
+        }
+
         try
         {
             var total = Stopwatch.StartNew();
@@ -3236,6 +3247,11 @@ public sealed class VrcApiClient : IDisposable
             if (!response.IsSuccessStatusCode)
             {
                 System.Diagnostics.Debug.WriteLine($"avtr.icu {path}: {(int)response.StatusCode}");
+                if ((int)response.StatusCode is 429 or 503)
+                {
+                    _communityCooldownUntil = DateTimeOffset.UtcNow + CommunityCooldown;
+                }
+
                 MarkIndexResult(indexResults, "avtr.icu", -1);
                 return results;
             }
@@ -3544,6 +3560,12 @@ public sealed class VrcApiClient : IDisposable
                await FindOwnAvatarAsync(name, author, cancellationToken);
     }
 
+    // An avatar that answered 404 is gone or private; asking again for every card,
+    // row and profile that names it was what filled the request log with failures.
+    private readonly HashSet<string> _missingAvatars = new(StringComparer.Ordinal);
+    private DateTimeOffset _avatarDetailCooldownUntil;
+    private static readonly TimeSpan AvatarDetailCooldown = TimeSpan.FromSeconds(90);
+
     public async Task<Avatar?> GetAvatarAsync(string avatarId, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(avatarId))
@@ -3554,6 +3576,14 @@ public sealed class VrcApiClient : IDisposable
         if (_avatarCache.TryGetValue(avatarId, out var cached))
         {
             return cached;
+        }
+
+        // A missing record stays missing for this session, and a throttled avatar
+        // endpoint is left alone until its cooldown ends. Both keep a page of
+        // cards from turning into a burst of refused reads.
+        if (_missingAvatars.Contains(avatarId) || DateTimeOffset.UtcNow < _avatarDetailCooldownUntil)
+        {
+            return null;
         }
 
         try
@@ -3572,11 +3602,137 @@ public sealed class VrcApiClient : IDisposable
 
             return avatar;
         }
-        catch (VrcApiException ex) when (ex.StatusCode == 404 || ex.StatusCode == 403)
+        catch (VrcApiException ex) when (ex.StatusCode is 404 or 403)
         {
-            // Deleted or private avatar: leave it out of the slot list.
+            // Deleted or private avatar: leave it out of the slot list, and do not
+            // ask again for the rest of this session.
+            _missingAvatars.Add(avatarId);
             return null;
         }
+        catch (VrcApiException ex) when (ex.StatusCode == 429)
+        {
+            // VRChat is throttling record reads: every card would otherwise retry
+            // the same refused call. Wait the cooldown out and answer null.
+            _avatarDetailCooldownUntil = DateTimeOffset.UtcNow + AvatarDetailCooldown;
+            Debug.WriteLine($"avatar detail throttled: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Restores an avatar's picture the way VRCX does it: upload the PNG as an
+    /// avatar image file, then point the avatar record at the returned URL. This is
+    /// the only part of an avatar the web API can put back without Unity - the 3D
+    /// asset itself can only be published by the SDK.
+    /// </summary>
+    public async Task<bool> UploadAvatarImageAsync(
+        string avatarId,
+        string imagePath,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(avatarId) ||
+            string.IsNullOrWhiteSpace(imagePath) ||
+            !File.Exists(imagePath))
+        {
+            return false;
+        }
+
+        var bytes = await File.ReadAllBytesAsync(imagePath, cancellationToken).ConfigureAwait(false);
+        if (bytes.Length == 0)
+        {
+            return false;
+        }
+
+        using var form = new MultipartFormDataContent();
+        form.Add(new StringContent("avatarimage"), "tag");
+        var file = new ByteArrayContent(bytes);
+        file.Headers.ContentType = new MediaTypeHeaderValue(
+            Path.GetExtension(imagePath).Equals(".png", StringComparison.OrdinalIgnoreCase)
+                ? "image/png"
+                : "image/jpeg");
+        form.Add(file, "file", Path.GetFileName(imagePath));
+
+        var body = await SendApiAsync(
+            HttpMethod.Post,
+            "file/image",
+            form,
+            cancellationToken).ConfigureAwait(false);
+
+        var imageUrl = string.Empty;
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            if (document.RootElement.TryGetProperty("url", out var url))
+            {
+                imageUrl = url.GetString() ?? string.Empty;
+            }
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(imageUrl))
+        {
+            return false;
+        }
+
+        return await UpdateAvatarAsync(avatarId, imageUrl: imageUrl, cancellationToken: cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>Updates the avatar fields the web API owns. Only the avatar's owner may.</summary>
+    public async Task<bool> UpdateAvatarAsync(
+        string avatarId,
+        string? name = null,
+        string? description = null,
+        string? releaseStatus = null,
+        string? imageUrl = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(avatarId))
+        {
+            return false;
+        }
+
+        var payload = new Dictionary<string, object?>(StringComparer.Ordinal);
+        if (!string.IsNullOrWhiteSpace(name))
+        {
+            payload["name"] = name.Trim();
+        }
+
+        if (description is not null)
+        {
+            payload["description"] = description;
+        }
+
+        if (!string.IsNullOrWhiteSpace(releaseStatus))
+        {
+            payload["releaseStatus"] = releaseStatus;
+        }
+
+        if (!string.IsNullOrWhiteSpace(imageUrl))
+        {
+            payload["imageUrl"] = imageUrl;
+        }
+
+        if (payload.Count == 0)
+        {
+            return true;
+        }
+
+        var json = JsonSerializer.Serialize(payload);
+        using var content = new StringContent(json, System.Text.Encoding.UTF8, "application/json");
+        await SendApiAsync(
+            HttpMethod.Put,
+            $"avatars/{Uri.EscapeDataString(avatarId)}",
+            content,
+            cancellationToken).ConfigureAwait(false);
+
+        // The cached record (and the library) now holds the old name or picture.
+        _avatarCache.Remove(avatarId);
+        _ownAvatars = null;
+        return true;
     }
 
     /// <summary>Every avatar favourite on the account (id plus the record id).</summary>

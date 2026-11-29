@@ -82,7 +82,14 @@ public sealed class AppUpdateService : IAppUpdateService
         _feedClient = feedClient;
         try
         {
-            var manager = new UpdateManager(new GithubSource(repositoryUrl, null, false));
+            // A large asset is fetched over a few ranged connections; Velopack still
+            // verifies the package afterwards, and the downloader falls back to one
+            // stream whenever ranges are not available.
+            var manager = new UpdateManager(new GithubSource(
+                repositoryUrl,
+                null,
+                false,
+                ParallelFileDownloader.Shared));
             if (manager.IsInstalled)
             {
                 _manager = manager;

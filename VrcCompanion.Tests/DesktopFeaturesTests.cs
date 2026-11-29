@@ -754,6 +754,75 @@ public sealed class SocialSelfAndSessionTests
         Assert.Equal("Alpha", sessions[1].WorldName);
         Assert.DoesNotContain(sessions, session => session.WorldName == "Gamma");
     }
+
+    [Fact]
+    public void ASessionNamesEveryoneWhoWasInTheInstance()
+    {
+        var now = new DateTimeOffset(2026, 5, 20, 12, 0, 0, TimeSpan.Zero);
+        var entry = Visit("wrld_a", "Alpha", now.AddDays(-1), TimeSpan.FromHours(2), "usr_2", "Two");
+        var me = entry.GetOrAddPlayer("usr_me", "Richy");
+        me.StartVisit(now.AddDays(-1));
+        me.Visits[^1].LeftAt = now.AddDays(-1) + TimeSpan.FromHours(2);
+
+        var session = Assert.Single(SocialSummary.SessionsFor(
+            new[] { entry }, "usr_2", "Two", selfUserId: "usr_me"));
+
+        Assert.Equal(2, session.Participants.Count);
+        Assert.Equal(2, session.People);
+        Assert.Contains(session.Participants, person => person.IsSelf && person.DisplayName == "Richy");
+        Assert.Contains(session.Participants, person => !person.IsSelf && person.DisplayName == "Two");
+    }
+}
+
+public sealed class PanicTests
+{
+    [Fact]
+    public async Task ARefusedOfflineStatusFallsBackToBusyInsteadOfEndingTheApp()
+    {
+        // VRChat reserves 'offline' for admins. The refusal used to escape a
+        // fire-and-forget panic and the unobserved task exception ended the
+        // process, which read as panic closing KawaiiVrc.
+        using var api = new VrcApiClient(
+            new SessionStore(Path.Combine(Path.GetTempPath(), "vrc-panic-" + Guid.NewGuid().ToString("N"))),
+            new OfflineForbiddenHandler());
+        var user = new VrcUser { Id = "usr_me", DisplayName = "Richy" };
+        TestHooks.SetCurrentUser(api, user);
+
+        using var shell = new MainViewModel(api);
+        TestHooks.SetCurrentUser(shell, user);
+        TestHooks.SetLoggedIn(shell);
+        TestHooks.SetPanicOptions(shell, stopChatbox: true, statusOffline: true, closeGame: false);
+
+        await shell.PanicAsync();
+
+        Assert.Equal("busy", shell.CurrentUser!.Status);
+        Assert.Contains("busy", shell.InfoMessage);
+    }
+
+    private sealed class OfflineForbiddenHandler : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            var body = request.Content is null
+                ? string.Empty
+                : await request.Content.ReadAsStringAsync(cancellationToken);
+            if (body.Contains("\"offline\"", StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(HttpStatusCode.Forbidden)
+                {
+                    Content = new StringContent(
+                        "{\"error\":{\"message\":\"You can't set your status to 'offline' if you're not an admin user.\"}}")
+                };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{}")
+            };
+        }
+    }
 }
 
 public sealed class FavouritesPagingTests

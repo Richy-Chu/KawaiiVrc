@@ -156,6 +156,7 @@ public sealed partial class MainViewModel
         CopyIntegrationUrlCommand = Track(new RelayCommand(CopyIntegrationUrl));
         AddStatusRuleCommand = Track(new RelayCommand(AddStatusRule));
         RemoveStatusRuleCommand = Track(new RelayCommand<StatusRule>(RemoveStatusRule, rule => rule is not null));
+        SelectSocialRangeCommand = Track(new RelayCommand<int>(days => SocialRangeDays = days));
         RefreshSocialCommand = Track(new RelayCommand(() =>
         {
             _social.SelfUserId = CurrentUser?.Id ?? string.Empty;
@@ -168,6 +169,17 @@ public sealed partial class MainViewModel
             () => _favoriteMedia.Count > 0));
         SendMediaToDiscordCommand = Track(new AsyncRelayCommand(OpenMediaViewerToDiscordAsync, () => !IsBusy));
         OpenSocialPersonCommand = Track(new RelayCommand<SocialPersonRow>(OpenSocialPerson, row => row is not null));
+        OpenSocialSessionPersonCommand = Track(new RelayCommand<SocialSessionPersonRow>(
+            row =>
+            {
+                if (row is null || string.IsNullOrWhiteSpace(row.UserId))
+                {
+                    return;
+                }
+
+                OpenProfilePopup(row.UserId, row.Name, row.AvatarUrl);
+            },
+            row => row is not null && !string.IsNullOrWhiteSpace(row.UserId)));
         OpenSocialWorldCommand = Track(new AsyncRelayCommand<string>(id => OpenContinuityWorldAsync(id), id => !string.IsNullOrWhiteSpace(id)));
         PinWorldCommand = Track(new RelayCommand(PinWorldFromInput, () => !string.IsNullOrWhiteSpace(PinWorldInput)));
         BackupFriendsCommand = Track(new AsyncRelayCommand(BackupFriendsAsync, () => !IsBusy));
@@ -177,6 +189,8 @@ public sealed partial class MainViewModel
         CloseReuploadCommand = Track(new RelayCommand(() => IsReuploadOpen = false));
         NextReuploadCommand = Track(new RelayCommand(NextReupload, () => HasNextReupload));
         PreviousReuploadCommand = Track(new RelayCommand(PreviousReupload, () => HasPreviousReupload));
+        LoadReuploadTargetsCommand = Track(new AsyncRelayCommand(LoadReuploadTargetsAsync, () => !IsReuploadUploading));
+        ApplyAvatarUploadCommand = Track(new AsyncRelayCommand(RestoreAvatarAsync, () => CanApplyAvatarUpload));
         MarkReuploadedCommand = Track(new RelayCommand(MarkReuploaded, () => CurrentReupload is not null));
         CopyReuploadNameCommand = Track(new RelayCommand(CopyReuploadName, () => CurrentReupload is not null));
         OpenReuploadImageCommand = Track(new RelayCommand(OpenReuploadImage, () => !string.IsNullOrWhiteSpace(CurrentReupload?.ImagePath)));
@@ -209,12 +223,14 @@ public sealed partial class MainViewModel
     public RelayCommand CopyIntegrationUrlCommand { get; private set; } = null!;
     public RelayCommand AddStatusRuleCommand { get; private set; } = null!;
     public RelayCommand<StatusRule> RemoveStatusRuleCommand { get; private set; } = null!;
+    public RelayCommand<int> SelectSocialRangeCommand { get; private set; } = null!;
     public RelayCommand RefreshSocialCommand { get; private set; } = null!;
     public RelayCommand RefreshPinnedWorldsCommand { get; private set; } = null!;
     public RelayCommand<WorldItem> TogglePinnedWorldCommand { get; private set; } = null!;
     public AsyncRelayCommand ExportMediaFavoritesCommand { get; private set; } = null!;
     public AsyncRelayCommand SendMediaToDiscordCommand { get; private set; } = null!;
     public RelayCommand<SocialPersonRow> OpenSocialPersonCommand { get; private set; } = null!;
+    public RelayCommand<SocialSessionPersonRow> OpenSocialSessionPersonCommand { get; private set; } = null!;
     public AsyncRelayCommand<string> OpenSocialWorldCommand { get; private set; } = null!;
     public RelayCommand PinWorldCommand { get; private set; } = null!;
 
@@ -442,8 +458,14 @@ public sealed partial class MainViewModel
     /// </summary>
     public async Task PanicAsync()
     {
-        var gameCloseRequested = false;
+        // Panic is fired and forgotten (hotkey, tray, sidebar), so nothing in it
+        // may throw: an escaping exception becomes an unobserved task exception,
+        // which the finalizer rethrows and ends the process - that was the app
+        // closing itself when VRChat refused the offline status.
+        var gameCloseRequested = _settings.PanicCloseGame;
         var gameClosed = false;
+        // Null means panic was not asked to change the status at all.
+        string? statusNote = null;
         try
         {
             if (_settings.PanicStopChatbox && ChatboxViewModel is not null)
@@ -453,50 +475,123 @@ public sealed partial class MainViewModel
 
             if (_settings.PanicStatusOffline && IsLoggedIn && CurrentUser is not null)
             {
-                try
-                {
-                    await _api.UpdateStatusAsync("offline", string.Empty).ConfigureAwait(true);
-                    CurrentUser.Status = "offline";
-                    CurrentUser.State = "offline";
-                    OnPropertyChanged(nameof(CurrentUser));
-                }
-                catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or TaskCanceledException)
-                {
-                    Debug.WriteLine($"panic status: {ex.Message}");
-                }
+                statusNote = await TryQuietStatusAsync().ConfigureAwait(true);
             }
 
-            if (_settings.PanicCloseGame)
+            if (gameCloseRequested)
             {
-                gameCloseRequested = true;
-                gameClosed = await LaunchService.CloseGameAsync().ConfigureAwait(true);
+                try
+                {
+                    gameClosed = await LaunchService.CloseGameAsync().ConfigureAwait(true);
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"panic close VRChat: {ex}");
+                }
             }
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"panic: {ex}");
+            LifecycleLog.Write($"panic failed: {ex.GetType().Name}: {ex.Message}");
         }
         finally
         {
-            CloseCompactWindow();
-
-            // A panic that closes VRChat keeps its own window up, so the reader can
-            // see that the client was closed and what panic did. Hiding the app in
-            // that case looked exactly like panic closing KawaiiVrc instead. With
-            // "Close VRChat" off, panic still puts the window out of the way, but
-            // only when a tray icon exists to bring it back (HideToTray already
-            // minimises instead of stranding the app when there is none).
-            if (gameCloseRequested)
+            try
             {
-                ShowMainWindowRequested?.Invoke();
-            }
-            else
-            {
-                HideMainWindowRequested?.Invoke();
-            }
+                // "Close VRChat" means close VRChat, not the companion: the app and
+                // the sidebar both stay exactly where they were. Only a panic with
+                // that option off puts the window away (and then the sidebar goes
+                // with it), because there is nothing else for panic to show.
+                if (gameCloseRequested)
+                {
+                    ShowMainWindowRequested?.Invoke();
+                }
+                else
+                {
+                    CloseCompactWindow();
+                    HideMainWindowRequested?.Invoke();
+                }
 
-            InfoMessage = gameCloseRequested
-                ? gameClosed
-                    ? "Panic: the chatbox is stopped, your status is offline and VRChat is closed."
-                    : "Panic: the chatbox is stopped and your status is offline. VRChat did not close - it is still running."
-                : "Panic: chatbox stopped and the window is out of the way. Press your hotkey to come back.";
+                InfoMessage = PanicMessage(gameCloseRequested, gameClosed, statusNote);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"panic window: {ex}");
+            }
         }
+    }
+
+    /// <summary>
+    /// Puts the account into the quietest status it is allowed to use. VRChat
+    /// reserves 'offline' for admins: an ordinary account is refused, and that
+    /// refusal used to escape panic. Busy is the quiet status everyone can set.
+    /// Returns a short note for the message.
+    /// </summary>
+    private async Task<string> TryQuietStatusAsync()
+    {
+        try
+        {
+            await _api.UpdateStatusAsync("offline", string.Empty).ConfigureAwait(true);
+            ApplyStatus("offline");
+            return string.Empty;
+        }
+        catch (VrcApiException ex) when (ex.StatusCode is 400 or 401 or 403)
+        {
+            Debug.WriteLine($"panic offline status: {ex.Message}");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"panic offline status: {ex}");
+            return "your status could not be changed";
+        }
+
+        try
+        {
+            await _api.UpdateStatusAsync("busy", string.Empty).ConfigureAwait(true);
+            ApplyStatus("busy");
+            return "VRChat only allows offline for admins, so your status is busy";
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"panic busy status: {ex}");
+            return "your status could not be changed";
+        }
+    }
+
+    private void ApplyStatus(string status)
+    {
+        if (CurrentUser is null)
+        {
+            return;
+        }
+
+        CurrentUser.Status = status;
+        CurrentUser.State = status;
+        OnPropertyChanged(nameof(CurrentUser));
+    }
+
+    private static string PanicMessage(bool closeRequested, bool gameClosed, string? statusNote)
+    {
+        var status = statusNote is null
+            ? string.Empty
+            : string.IsNullOrEmpty(statusNote)
+                ? "your status is offline"
+                : statusNote;
+
+        if (!closeRequested)
+        {
+            return status.Length == 0
+                ? "Panic: the chatbox is stopped. The window is out of the way; press your hotkey to come back."
+                : $"Panic: chatbox stopped and {status}. The window is out of the way; press your hotkey to come back.";
+        }
+
+        var game = gameClosed
+            ? "VRChat is closed"
+            : "VRChat did not close - it is still running";
+        return status.Length == 0
+            ? $"Panic: the chatbox is stopped and {game}."
+            : $"Panic: the chatbox is stopped, {status} and {game}.";
     }
 
     // ------------------------------------------------------- compact mode
@@ -1829,6 +1924,19 @@ public sealed partial class MainViewModel
         }
     }
 
+    /// <summary>
+    /// The Social range as a fixed list. A free-text box clipped its digits as
+    /// soon as the window got narrow; a picker cannot.
+    /// </summary>
+    public IReadOnlyList<SocialRangeOption> SocialRangeOptions { get; } = new[]
+    {
+        new SocialRangeOption(7, "7 days"),
+        new SocialRangeOption(30, "30 days"),
+        new SocialRangeOption(90, "90 days"),
+        new SocialRangeOption(365, "1 year"),
+        new SocialRangeOption(0, "All time")
+    };
+
     public int SocialRangeDays
     {
         get => _settings.SocialRangeDays;
@@ -1993,7 +2101,188 @@ public sealed partial class MainViewModel
     /// popup is a checklist, not an automatic upload: it keeps the name and PNG for one
     /// avatar at a time and remembers which ones were put back on which account.
     /// </summary>
-    public string ReuploadNote => "VRChat only accepts an avatar upload from its Unity SDK. This walks the saved list one at a time so you can copy the name, keep the PNG, and upload it signed in as the account chosen below.";
+    public string ReuploadNote => "VRChat only accepts the 3D avatar itself from its Unity SDK. What the web API can put back is the picture and the name: choose one of your uploaded avatars and the saved PNG is uploaded to it, exactly like VRCX's avatar-image upload. For a brand-new avatar id, still publish the bundle from Unity once - this restores what you saved.";
+
+    /// <summary>The account's own avatars, as targets for a restored picture/name.</summary>
+    public ObservableCollection<ReuploadTargetAvatar> ReuploadTargetAvatars { get; } = new();
+
+    private ReuploadTargetAvatar? _reuploadTargetAvatar;
+    private bool _isReuploadUploading;
+    private bool _reuploadAlsoRename = true;
+    private string _reuploadUploadStatus = string.Empty;
+
+    public ReuploadTargetAvatar? ReuploadTargetAvatar
+    {
+        get => _reuploadTargetAvatar;
+        set
+        {
+            if (SetProperty(ref _reuploadTargetAvatar, value))
+            {
+                OnPropertyChanged(nameof(HasReuploadTargetAvatar));
+                ApplyAvatarUploadCommand.RaiseCanExecuteChanged();
+            }
+        }
+    }
+
+    public bool HasReuploadTargetAvatar => ReuploadTargetAvatar is not null;
+
+    /// <summary>Renaming is optional: the picture alone is often all that is missing.</summary>
+    public bool ReuploadAlsoRename
+    {
+        get => _reuploadAlsoRename;
+        set => SetProperty(ref _reuploadAlsoRename, value);
+    }
+
+    public bool IsReuploadUploading
+    {
+        get => _isReuploadUploading;
+        private set
+        {
+            if (SetProperty(ref _isReuploadUploading, value))
+            {
+                OnPropertyChanged(nameof(CanApplyAvatarUpload));
+                ApplyAvatarUploadCommand.RaiseCanExecuteChanged();
+                LoadReuploadTargetsCommand.RaiseCanExecuteChanged();
+            }
+        }
+    }
+
+    public string ReuploadUploadStatus
+    {
+        get => _reuploadUploadStatus;
+        private set => SetProperty(ref _reuploadUploadStatus, value);
+    }
+
+    public bool CanApplyAvatarUpload =>
+        !IsReuploadUploading &&
+        ReuploadAccountMatches &&
+        ReuploadTargetAvatar is not null &&
+        CurrentReupload is { HasImage: true };
+
+    /// <summary>
+    /// Loads the signed-in account's own avatars so the saved picture has somewhere
+    /// to go. Only the current session can write, so another account means switching
+    /// first; the list says what is actually reachable.
+    /// </summary>
+    private async Task LoadReuploadTargetsAsync()
+    {
+        if (CurrentUser is null)
+        {
+            ReuploadUploadStatus = "Sign in first: an avatar picture can only be changed on the account that owns it.";
+            return;
+        }
+
+        IsReuploadUploading = true;
+        ReuploadUploadStatus = "Reading your uploaded avatars…";
+        try
+        {
+            var avatars = AvatarViewModel?.LoadedLibrary ?? Array.Empty<Avatar>();
+            if (avatars.Count == 0)
+            {
+                avatars = await _api.GetOwnAvatarsAsync().ConfigureAwait(true);
+            }
+
+            ReuploadTargetAvatars.Clear();
+            foreach (var avatar in avatars
+                         .Where(avatar => !string.IsNullOrWhiteSpace(avatar.Id))
+                         .OrderBy(avatar => avatar.DisplayName, StringComparer.OrdinalIgnoreCase))
+            {
+                ReuploadTargetAvatars.Add(new ReuploadTargetAvatar(
+                    avatar.Id,
+                    avatar.DisplayName,
+                    avatar.DisplayImageUrl));
+            }
+
+            ReuploadTargetAvatar = ReuploadTargetAvatars.FirstOrDefault(target =>
+                                        string.Equals(target.Id, CurrentReupload?.Id, StringComparison.Ordinal))
+                                    ?? ReuploadTargetAvatars.FirstOrDefault();
+
+            ReuploadUploadStatus = ReuploadTargetAvatars.Count == 0
+                ? "This account has no uploaded avatars to restore onto yet."
+                : $"Choose where the saved picture goes ({ReuploadTargetAvatars.Count:N0} of your avatars).";
+        }
+        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or TaskCanceledException)
+        {
+            ReuploadUploadStatus = "Could not read your uploaded avatars: " + ex.Message;
+        }
+        finally
+        {
+            IsReuploadUploading = false;
+        }
+    }
+
+    /// <summary>
+    /// Uploads the saved PNG to the chosen avatar and, when asked, puts the saved
+    /// name back too. This is a real write to VRChat: the picture goes through
+    /// file/image (tag avatarimage) and the avatar record is pointed at it.
+    /// </summary>
+    private async Task RestoreAvatarAsync()
+    {
+        var item = CurrentReupload;
+        var target = ReuploadTargetAvatar;
+        if (item is null || target is null)
+        {
+            return;
+        }
+
+        if (!ReuploadAccountMatches)
+        {
+            ReuploadUploadStatus = $"Switch to {ReuploadTarget?.DisplayName} first: VRChat only lets the owning account change an avatar.";
+            return;
+        }
+
+        if (!item.HasImage || !File.Exists(item.ImagePath))
+        {
+            ReuploadUploadStatus = "This saved avatar has no picture file. Back up again to download it.";
+            return;
+        }
+
+        IsReuploadUploading = true;
+        ReuploadUploadStatus = $"Uploading the picture to {target.Name}…";
+        try
+        {
+            var uploaded = await _api.UploadAvatarImageAsync(target.Id, item.ImagePath).ConfigureAwait(true);
+            if (!uploaded)
+            {
+                ReuploadUploadStatus = "VRChat refused the picture upload. Check you are signed in as its owner.";
+                return;
+            }
+
+            if (ReuploadAlsoRename &&
+                !string.IsNullOrWhiteSpace(item.Title) &&
+                !string.Equals(item.Title, target.Name, StringComparison.Ordinal))
+            {
+                await _api.UpdateAvatarAsync(target.Id, name: item.Title).ConfigureAwait(true);
+            }
+
+            item.IsReuploaded = true;
+            if (_reuploadBackup is not null)
+            {
+                AvatarBackupService.SetReuploaded(_reuploadBackup, item.Id, true);
+            }
+
+            ReuploadUploadStatus = $"Restored \"{item.Title}\" onto {target.Name}.";
+            OnPropertyChanged(nameof(ReuploadSummaryText));
+        }
+        catch (VrcApiException ex)
+        {
+            ReuploadUploadStatus = ex.StatusCode switch
+            {
+                401 => "The session expired. Sign in again as the account that owns this avatar.",
+                403 => "VRChat says you do not own that avatar, so its picture cannot be changed.",
+                429 => "VRChat is throttling uploads. Wait a minute and try again.",
+                _ => $"Upload failed ({ex.StatusCode}): {ex.Message}"
+            };
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or TaskCanceledException)
+        {
+            ReuploadUploadStatus = "Upload failed: " + ex.Message;
+        }
+        finally
+        {
+            IsReuploadUploading = false;
+        }
+    }
 
     public ReuploadAccountOption? ReuploadTarget
     {
@@ -2003,13 +2292,24 @@ public sealed partial class MainViewModel
             if (SetProperty(ref _reuploadTarget, value))
             {
                 OnPropertyChanged(nameof(ReuploadTargetText));
+                OnPropertyChanged(nameof(ReuploadAccountMatches));
+                OnPropertyChanged(nameof(CanApplyAvatarUpload));
+                ApplyAvatarUploadCommand.RaiseCanExecuteChanged();
             }
         }
     }
 
     public string ReuploadTargetText => ReuploadTarget is null
         ? "No saved account to aim at."
-        : $"Upload it while signed in as {ReuploadTarget.DisplayName}.";
+        : ReuploadAccountMatches
+            ? $"Uploading as {ReuploadTarget.DisplayName}."
+            : $"You are signed in as {CurrentUser?.DisplayName ?? "another account"}. Switch to {ReuploadTarget.DisplayName} before uploading.";
+
+    /// <summary>An avatar picture can only be written by the account that owns it.</summary>
+    public bool ReuploadAccountMatches =>
+        ReuploadTarget is null ||
+        CurrentUser is null ||
+        string.Equals(ReuploadTarget.AccountId, CurrentUser.Id, StringComparison.Ordinal);
 
     public AsyncRelayCommand BackupFriendsCommand { get; private set; } = null!;
     public AsyncRelayCommand BackupAvatarsCommand { get; private set; } = null!;
@@ -2020,6 +2320,8 @@ public sealed partial class MainViewModel
     public RelayCommand NextReuploadCommand { get; private set; } = null!;
     public RelayCommand PreviousReuploadCommand { get; private set; } = null!;
     public RelayCommand MarkReuploadedCommand { get; private set; } = null!;
+    public AsyncRelayCommand LoadReuploadTargetsCommand { get; private set; } = null!;
+    public AsyncRelayCommand ApplyAvatarUploadCommand { get; private set; } = null!;
     public RelayCommand CopyReuploadNameCommand { get; private set; } = null!;
     public RelayCommand OpenReuploadImageCommand { get; private set; } = null!;
     public RelayCommand OpenAvatarBackupFolderCommand { get; private set; } = null!;
@@ -2162,6 +2464,25 @@ public sealed partial class MainViewModel
         _reuploadBackup = string.IsNullOrWhiteSpace(accountId) ? null : AvatarBackupService.Load(accountId);
         RefreshReuploadItems();
         IsReuploadOpen = true;
+
+        // The restore picker needs the account's own avatars; reading them is a
+        // network call, so the popup opens first and fills the list behind it.
+        LoadReuploadTargetsCommand.Execute(null);
+    }
+
+    /// <summary>Keeps the restore target on the avatar the checklist is showing.</summary>
+    private void SyncReuploadTarget()
+    {
+        var id = CurrentReupload?.Id;
+        if (!string.IsNullOrWhiteSpace(id) &&
+            ReuploadTargetAvatars.FirstOrDefault(target =>
+                string.Equals(target.Id, id, StringComparison.Ordinal)) is { } match)
+        {
+            ReuploadTargetAvatar = match;
+        }
+
+        OnPropertyChanged(nameof(CanApplyAvatarUpload));
+        ApplyAvatarUploadCommand.RaiseCanExecuteChanged();
     }
 
     private void RefreshReuploadAccounts()
@@ -2204,6 +2525,9 @@ public sealed partial class MainViewModel
         OnPropertyChanged(nameof(ReuploadPositionText));
         OnPropertyChanged(nameof(HasNextReupload));
         OnPropertyChanged(nameof(HasPreviousReupload));
+        OnPropertyChanged(nameof(CanApplyAvatarUpload));
+        ApplyAvatarUploadCommand.RaiseCanExecuteChanged();
+        SyncReuploadTarget();
     }
 
     private void NextReupload()
@@ -2211,6 +2535,7 @@ public sealed partial class MainViewModel
         if (HasNextReupload)
         {
             ReuploadIndex++;
+            SyncReuploadTarget();
         }
     }
 
@@ -2219,6 +2544,7 @@ public sealed partial class MainViewModel
         if (HasPreviousReupload)
         {
             ReuploadIndex--;
+            SyncReuploadTarget();
         }
     }
 
@@ -2442,10 +2768,19 @@ public sealed class UploadedAvatarItem : ViewModelBase
     public string StateText => IsReuploaded ? "Re-uploaded" : "Not re-uploaded yet";
 }
 
+/// <summary>One choice of how far back the Social page counts (0 = all time).</summary>
+public sealed record SocialRangeOption(int Days, string Label);
+
 /// <summary>An account the re-upload checklist can be aimed at.</summary>
 public sealed record ReuploadAccountOption(string AccountId, string DisplayName)
 {
     public string Label => DisplayName;
+}
+
+/// <summary>One of the account's own avatars a saved picture can be restored onto.</summary>
+public sealed record ReuploadTargetAvatar(string Id, string Name, string ImageUrl)
+{
+    public string Label => string.IsNullOrWhiteSpace(Name) ? Id : Name;
 }
 
 /// <summary>One local store on the Data page: does it exist, how big, and when was it last written.</summary>

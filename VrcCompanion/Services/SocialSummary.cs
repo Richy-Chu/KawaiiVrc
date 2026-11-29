@@ -11,14 +11,24 @@ public sealed record SocialPerson(
     DateTimeOffset LastSeen,
     bool IsSelf = false);
 
-/// <summary>One visit with somebody: where, when, and for how long.</summary>
+/// <summary>Somebody who was in the instance during one visit.</summary>
+public sealed record SocialSessionPerson(
+    string UserId,
+    string DisplayName,
+    string AvatarUrl,
+    TimeSpan Duration,
+    bool IsSelf = false);
+
+/// <summary>One visit with somebody: where, when, for how long, and who else was there.</summary>
 public sealed record SocialSession(
     string WorldId,
     string WorldName,
+    string WorldThumbnailUrl,
     string Location,
     DateTimeOffset JoinedAt,
     TimeSpan Duration,
-    int People);
+    int People,
+    IReadOnlyList<SocialSessionPerson> Participants);
 
 public sealed record SocialWorld(
     string WorldId,
@@ -185,7 +195,8 @@ public sealed class SocialSummary
     public static IReadOnlyList<SocialSession> SessionsFor(
         IEnumerable<InstanceHistoryEntry>? entries,
         string? userId,
-        string? displayName)
+        string? displayName,
+        string? selfUserId = null)
     {
         if (entries is null)
         {
@@ -213,6 +224,23 @@ public sealed class SocialSummary
                     continue;
                 }
 
+                // Who else was in the instance, with their own time there. The popup
+                // behind a session row is read for exactly this, so it is materialised
+                // once here instead of rescanning the history per open.
+                var participants = entry.Players
+                    .Where(other => !string.IsNullOrWhiteSpace(other.DisplayName) ||
+                                    !string.IsNullOrWhiteSpace(other.UserId))
+                    .Select(other => new SocialSessionPerson(
+                        other.UserId,
+                        other.DisplayName,
+                        other.AvatarUrl,
+                        other.TotalTime,
+                        !string.IsNullOrWhiteSpace(selfUserId) &&
+                        string.Equals(other.UserId, selfUserId, StringComparison.Ordinal)))
+                    .OrderByDescending(other => other.Duration)
+                    .ThenBy(other => other.DisplayName, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
                 // A player can leave and come back inside one session, so each visit
                 // is its own row rather than one averaged block per instance.
                 foreach (var visit in player.Visits)
@@ -221,10 +249,12 @@ public sealed class SocialSummary
                     sessions.Add(new SocialSession(
                         entry.WorldId,
                         string.IsNullOrWhiteSpace(entry.WorldName) ? "Unknown world" : entry.WorldName,
+                        entry.WorldThumbnailUrl ?? string.Empty,
                         entry.Location ?? string.Empty,
                         visit.JoinedAt,
                         end > visit.JoinedAt ? end - visit.JoinedAt : TimeSpan.Zero,
-                        entry.Players.Count));
+                        participants.Count,
+                        participants));
                 }
             }
         }

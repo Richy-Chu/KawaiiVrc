@@ -55,10 +55,11 @@ public sealed class UploadedAvatarBackup
 /// Keeps a local copy of the account's uploaded avatars: their name and their picture,
 /// one file each, under %LOCALAPPDATA%\VrcCompanion\avatar-backups\&lt;account&gt;.
 ///
-/// VRChat has no web endpoint that uploads an avatar - an upload is the Unity SDK
-/// publishing an asset bundle - so this cannot re-upload for you. What it can do is keep
-/// the part a re-upload needs (the name and the PNG) and track, one avatar at a time,
-/// which ones have been put back. The checklist window reads this store.
+/// VRChat only accepts the 3D avatar from the Unity SDK, but the picture and the
+/// name can be put back through the web API. This store keeps the part a restore
+/// needs (the name and the PNG) and tracks, one avatar at a time, which ones have
+/// been put back; the checklist window uploads the PNG to an avatar the signed-in
+/// account owns.
 /// </summary>
 public static class AvatarBackupService
 {

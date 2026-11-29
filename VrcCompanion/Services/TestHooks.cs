@@ -284,6 +284,27 @@ internal static class TestHooks
         }
     }
 
+    /// <summary>
+    /// Sets what the panic shortcut does without going through the settings
+    /// properties: those save to the reader's own settings file, which a test must
+    /// never write. The in-memory settings object is enough for the behaviour.
+    /// </summary>
+    public static void SetPanicOptions(
+        MainViewModel shell,
+        bool stopChatbox,
+        bool statusOffline,
+        bool closeGame)
+    {
+        var settings = typeof(MainViewModel)
+            .GetField("_settings", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+            ?.GetValue(shell) as CompanionSettings
+            ?? throw new InvalidOperationException("MainViewModel settings not found.");
+
+        settings.PanicStopChatbox = stopChatbox;
+        settings.PanicStatusOffline = statusOffline;
+        settings.PanicCloseGame = closeGame;
+    }
+
     public static void SetLoggedIn(MainViewModel shell)
     {
         var setter = typeof(MainViewModel)

@@ -129,6 +129,54 @@ file inline and never freed it.
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
 
+### What 1.0.184 changed
+
+
+- **Panic can no longer take the app down, and it keeps the sidebar.** The crash log showed the real
+  cause of "panic closes KawaiiVrc": VRChat refuses `offline` for non-admins, `PanicAsync` only caught
+  three exception types, and the escaping `VrcApiException` became an unobserved task exception that
+  the finalizer rethrew, ending the process. `PanicAsync` now guards every step, tries `offline`, falls
+  back to `busy` when VRChat refuses it, and reports which one happened. With **Close VRChat** on, the
+  compact window is no longer closed either: only a panic without that option hides the window and
+  puts the sidebar away.
+- **A session opens its own popup, not the world.** `SocialSummary.SocialSession` now carries every
+  participant (`SocialSessionPerson`, with `IsSelf`), and `SocialViewModel` keeps the rows it built so
+  a click opens a card over the Social page: world, when, duration, everyone who was there with their
+  time (avatar, name, "(you)", Profile button), and **Previous session / Next session** plus **Open
+  this world**. Escape closes it (`SocialSessionOverlay`, wired into the audit and to
+  `CloseSessionCommand`). The old row click opened the world directly, which is why a session showed
+  a world and a count but no names.
+- **The Social range is a row of buttons, not a clipped text box.** At a narrow window the `Days`
+  text box lost its digits and pushed the card's right edge off screen; `SocialRangeOptions` (7 days,
+  30, 90, 1 year, all time) binds to `SelectSocialRangeCommand`, and Refresh moved to its own column.
+  Per-day totals are 13.5 px bold over 34 px bars.
+- **Worlds keeps the world list visible.** The pinned rail is a single row of 258 px cards with the
+  actions inline (no second button row), the pin field is 28 px, and Quick join dropped its
+  description line into the card's tooltip. Pinning a world no longer pushes the popular grid below
+  the fold in a windowed app.
+- **Refused reads stop being retried.** `VrcApiClient` remembers avatars that answered 404/403 and
+  holds a 90 s cooldown after a 429 on avatar details; avtr.icu gets a 60 s cooldown after a 429/503,
+  so a burst of searches/pages stops asking a host that is already refusing. Both cut the failure
+  counts in Settings → Advanced → Requests at the source instead of hiding them.
+- **A search only fails when nothing answered.** `AvatarViewModel` awaits VRChat's side and the
+  indexes separately, so one refused provider no longer cancels the other; a message appears only
+  when the result is empty, and it says whether VRChat was throttling or the indexes were down.
+- **The re-upload helper now actually restores a picture.** `VrcApiClient.UploadAvatarImageAsync`
+  posts the saved PNG to `file/image` (tag `avatarimage`) and points the avatar record at the returned
+  URL; `UpdateAvatarAsync` puts the name back. The popup lists the signed-in account's own avatars
+  (`LoadReuploadTargetsCommand`), preselects the matching id, and has **Upload picture to this avatar**
+  (optional rename). The 3D bundle still needs Unity once for a brand-new avatar id; the popup says so.
+- **Updates download over several connections.** `ParallelFileDownloader` implements Velopack's
+  `IFileDownloader`: probes for range support and splits an asset over 4 MiB into four ranged
+  requests, joining them with a length check; anything unsupported (no ranges, unknown length, a short
+  part) falls back to the single stream the updater used before, so Velopack's own checksum still
+  sees a correct package. `GithubSource` is constructed with it.
+
+- **Tests: 1240.** `PanicTests` (a refused offline status falls back to busy and never escapes),
+  `ASessionNamesEveryoneWhoWasInTheInstance` (participants, with the reader marked), and
+  `ParallelDownloadTests` (a ranged asset is joined byte for byte; a server without ranges still gets
+  one correct file).
+
 ### What 1.0.183 changed
 
 - **The sidebar is a window you can actually place.** Its header grid had no background, so only the

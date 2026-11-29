@@ -52,6 +52,7 @@ public class EscapeOverlayAuditTests
         ["WorldDialogOverlay"] = new(KeyDown, "HasWorldDialog", "CloseWorldDialogCommand"),
         // Page-local layers, which close after the window ones.
         ["ContinuitySessionOverlay"] = new(KeyDown, "IsSessionDetailVisible", "CloseSessionCommand"),
+        ["SocialSessionOverlay"] = new(KeyDown, "SocialViewModel", "CloseSessionCommand"),
         ["MediaViewerOverlay"] = new(KeyDown, "IsViewerOpen", "CloseViewerCommand"),
         ["ModerationMemberCardOverlay"] = new(KeyDown, "IsMemberCardOpen", "CloseMemberCardCommand"),
     };

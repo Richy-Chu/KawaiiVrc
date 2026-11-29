@@ -3016,7 +3016,46 @@ public sealed class AvatarViewModel : ViewModelBase
                 AddGlobalResults(community.Where(MatchesPrivacy));
             }
 
-            await Task.WhenAll(SearchVrchatApiAsync(), SearchCommunityIndexesAsync());
+            // Both sides run together, and one refused provider must not cancel the
+            // other: awaiting them one by one keeps the second running when the
+            // first throws, instead of failing a search the indexes could answer.
+            var vrchatTask = SearchVrchatApiAsync();
+            var communityTask = SearchCommunityIndexesAsync();
+            try
+            {
+                await vrchatTask;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Debug.WriteLine($"avatar search (VRChat): {ex.Message}");
+                if (ex is VrcApiException api && api.StatusCode == 429)
+                {
+                    StartVrchatCooldown(api);
+                }
+            }
+
+            try
+            {
+                await communityTask;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Debug.WriteLine($"avatar search (indexes): {ex.Message}");
+            }
+
+            // Nothing at all came back: say why in one line, but never call a search
+            // failed just because one of several sources did not answer.
+            if (GlobalResults.Count == 0 && string.IsNullOrEmpty(GlobalError))
+            {
+                if (VrchatThrottled)
+                {
+                    GlobalError = "VRChat is throttling searches for a moment. Try again shortly, or pick a community index above.";
+                }
+                else if (_failedIndexes.Count > 0 && _indexCounts.Count == 0)
+                {
+                    GlobalError = "The community indexes did not answer. Try again in a few seconds.";
+                }
+            }
         }
         catch (VrcApiException ex)
         {

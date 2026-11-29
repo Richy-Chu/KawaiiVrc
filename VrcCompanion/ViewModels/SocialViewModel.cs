@@ -21,13 +21,36 @@ public sealed record SocialPersonRow(
     public string SelfBadge => IsSelf ? "YOU" : string.Empty;
 }
 
+/// <summary>Somebody who was in one visited instance, ready for the session popup.</summary>
+public sealed record SocialSessionPersonRow(
+    string UserId,
+    string Name,
+    string Initial,
+    string AvatarUrl,
+    string TimeText,
+    bool IsSelf = false)
+{
+    public string Label => IsSelf ? $"{Name} (you)" : Name;
+
+    public string SelfBadge => IsSelf ? "YOU" : string.Empty;
+}
+
 /// <summary>One visit with the selected person, ready for the Social list.</summary>
 public sealed record SocialSessionRow(
     string WorldId,
     string WorldName,
+    string WorldThumbnailUrl,
     string DetailText,
     string TimeText,
-    string PeopleText);
+    string PeopleText,
+    IReadOnlyList<SocialSessionPersonRow> Participants)
+{
+    public string LocationText => Participants.Count == 0
+        ? "Nobody else recorded in the log for this visit."
+        : Participants.Count == 1
+            ? "1 person was in this instance with you."
+            : $"{Participants.Count} people were in this instance with you.";
+};
 
 public sealed record SocialWorldRow(
     string WorldId,
@@ -70,19 +93,30 @@ public sealed class SocialViewModel : ViewModelBase
         ShowSessionsCommand = new RelayCommand<SocialPersonRow>(ShowSessions, row => row is not null);
         CloseSessionsCommand = new RelayCommand(() =>
         {
+            CloseSession();
+            _sessionRows.Clear();
             SelectedPerson = null;
             Sessions.Clear();
             OnPropertyChanged(nameof(SessionsSummaryText));
         });
-        OpenSessionCommand = new RelayCommand<SocialSessionRow>(
-            row =>
+        OpenSessionCommand = new RelayCommand<SocialSessionRow>(OpenSession, row => row is not null);
+        CloseSessionCommand = new RelayCommand(CloseSession, () => HasOpenSession);
+        PreviousSessionCommand = new RelayCommand(
+            () => StepSession(-1),
+            () => SessionIndex > 0);
+        NextSessionCommand = new RelayCommand(
+            () => StepSession(1),
+            () => SessionIndex >= 0 && SessionIndex < _sessionRows.Count - 1);
+        OpenSessionWorldCommand = new RelayCommand(
+            () =>
             {
+                var row = CurrentSession;
                 if (row is not null && !string.IsNullOrWhiteSpace(row.WorldId))
                 {
                     OpenSessionWorldRequested?.Invoke(row.WorldId);
                 }
             },
-            row => row is not null && !string.IsNullOrWhiteSpace(row.WorldId));
+            () => CurrentSession is { } row && !string.IsNullOrWhiteSpace(row.WorldId));
     }
 
     /// <summary>
@@ -99,6 +133,8 @@ public sealed class SocialViewModel : ViewModelBase
 
         SelectedPerson = row;
         Sessions.Clear();
+        _sessionRows.Clear();
+        CloseSession();
 
         var entries = _entries;
         if (entries is not null)
@@ -107,20 +143,151 @@ public sealed class SocialViewModel : ViewModelBase
                 ? DateTimeOffset.UtcNow.AddDays(-range())
                 : DateTimeOffset.MinValue;
 
-            foreach (var session in SocialSummary.SessionsFor(entries(), row.UserId, row.Name)
+            foreach (var session in SocialSummary.SessionsFor(entries(), row.UserId, row.Name, SelfUserId)
                          .Where(session => (session.JoinedAt + session.Duration) >= since))
             {
-                Sessions.Add(new SocialSessionRow(
+                var participants = session.Participants
+                    .Select(person => new SocialSessionPersonRow(
+                        person.UserId,
+                        person.DisplayName,
+                        Initial(person.DisplayName),
+                        person.AvatarUrl,
+                        FormatDuration(person.Duration),
+                        person.IsSelf))
+                    .ToList();
+
+                var sessionRow = new SocialSessionRow(
                     session.WorldId,
                     session.WorldName,
+                    session.WorldThumbnailUrl,
                     session.JoinedAt.ToLocalTime().ToString("ddd d MMM · HH:mm"),
                     FormatDuration(session.Duration),
-                    session.People == 1 ? "1 person there" : $"{session.People} people there"));
+                    participants.Count == 1 ? "1 person there" : $"{participants.Count} people there",
+                    participants);
+                _sessionRows.Add(sessionRow);
+                Sessions.Add(sessionRow);
             }
         }
 
         OnPropertyChanged(nameof(SessionsSummaryText));
     }
+
+    // --------------------------------------------------- one session, opened
+
+    private readonly List<SocialSessionRow> _sessionRows = new();
+    private SocialSessionRow? _currentSession;
+    private int _sessionIndex = -1;
+
+    /// <summary>
+    /// The popup behind one session row: who was there, for how long, and the
+    /// world it happened in, with Previous/Next across this person's visits.
+    /// </summary>
+    private void OpenSession(SocialSessionRow? row)
+    {
+        if (row is null)
+        {
+            return;
+        }
+
+        var index = _sessionRows.IndexOf(row);
+        if (index < 0)
+        {
+            _sessionRows.Add(row);
+            index = _sessionRows.Count - 1;
+        }
+
+        _sessionIndex = index;
+        ShowSession(row);
+    }
+
+    private void StepSession(int delta)
+    {
+        var next = _sessionIndex + delta;
+        if (next < 0 || next >= _sessionRows.Count)
+        {
+            return;
+        }
+
+        _sessionIndex = next;
+        ShowSession(_sessionRows[next]);
+    }
+
+    private void ShowSession(SocialSessionRow row)
+    {
+        _currentSession = row;
+        SessionPeople.Clear();
+        foreach (var person in row.Participants)
+        {
+            SessionPeople.Add(person);
+        }
+
+        OnPropertyChanged(nameof(CurrentSession));
+        OnPropertyChanged(nameof(HasOpenSession));
+        OnPropertyChanged(nameof(SessionWorldName));
+        OnPropertyChanged(nameof(SessionWorldThumbnailUrl));
+        OnPropertyChanged(nameof(SessionWhenText));
+        OnPropertyChanged(nameof(SessionDurationText));
+        OnPropertyChanged(nameof(SessionPeopleTitle));
+        OnPropertyChanged(nameof(SessionPeopleNote));
+        OnPropertyChanged(nameof(SessionIndexText));
+        OnPropertyChanged(nameof(HasPreviousSession));
+        OnPropertyChanged(nameof(HasNextSession));
+        PreviousSessionCommand.RaiseCanExecuteChanged();
+        NextSessionCommand.RaiseCanExecuteChanged();
+        OpenSessionWorldCommand.RaiseCanExecuteChanged();
+        CloseSessionCommand.RaiseCanExecuteChanged();
+    }
+
+    private void CloseSession()
+    {
+        if (_currentSession is null)
+        {
+            return;
+        }
+
+        _currentSession = null;
+        _sessionIndex = -1;
+        SessionPeople.Clear();
+        OnPropertyChanged(nameof(CurrentSession));
+        OnPropertyChanged(nameof(HasOpenSession));
+        OnPropertyChanged(nameof(SessionIndexText));
+        OnPropertyChanged(nameof(HasPreviousSession));
+        OnPropertyChanged(nameof(HasNextSession));
+        PreviousSessionCommand.RaiseCanExecuteChanged();
+        NextSessionCommand.RaiseCanExecuteChanged();
+        OpenSessionWorldCommand.RaiseCanExecuteChanged();
+        CloseSessionCommand.RaiseCanExecuteChanged();
+    }
+
+    public SocialSessionRow? CurrentSession => _currentSession;
+
+    public bool HasOpenSession => _currentSession is not null;
+
+    public string SessionWorldName => _currentSession?.WorldName ?? string.Empty;
+
+    public string SessionWorldThumbnailUrl => _currentSession?.WorldThumbnailUrl ?? string.Empty;
+
+    public string SessionWhenText => _currentSession?.DetailText ?? string.Empty;
+
+    public string SessionDurationText => _currentSession?.TimeText ?? string.Empty;
+
+    public string SessionPeopleTitle => SessionPeople.Count == 0
+        ? "Nobody recorded"
+        : $"{SessionPeople.Count:N0} in this session";
+
+    public string SessionPeopleNote => _currentSession?.LocationText ?? string.Empty;
+
+    public string SessionIndexText => _sessionIndex < 0
+        ? string.Empty
+        : $"Session {_sessionIndex + 1} of {_sessionRows.Count}";
+
+    public int SessionIndex => _sessionIndex;
+
+    public bool HasPreviousSession => _sessionIndex > 0;
+
+    public bool HasNextSession => _sessionIndex >= 0 && _sessionIndex < _sessionRows.Count - 1;
+
+    public ObservableCollection<SocialSessionPersonRow> SessionPeople { get; } = new();
 
     public ObservableCollection<SocialPersonRow> People { get; } = new();
 
@@ -166,6 +333,14 @@ public sealed class SocialViewModel : ViewModelBase
     public RelayCommand CloseSessionsCommand { get; }
 
     public RelayCommand<SocialSessionRow> OpenSessionCommand { get; }
+
+    public RelayCommand CloseSessionCommand { get; }
+
+    public RelayCommand PreviousSessionCommand { get; }
+
+    public RelayCommand NextSessionCommand { get; }
+
+    public RelayCommand OpenSessionWorldCommand { get; }
 
     public bool IsLoading
     {

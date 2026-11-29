@@ -303,6 +303,13 @@ public partial class MainWindow : Window
             // Page-local layers: one page is shown at a time, so at most one of
             // these can be open. The continuity session sheet is the modal inside
             // its page; the others hide the page behind them.
+            if (_viewModel.SocialViewModel is { HasOpenSession: true } socialSession)
+            {
+                socialSession.CloseSessionCommand.Execute(null);
+                e.Handled = true;
+                return;
+            }
+
             if (_viewModel.ContinuityViewModel is { IsSessionDetailVisible: true } continuitySession)
             {
                 continuitySession.CloseSessionCommand.Execute(null);
