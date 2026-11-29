@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using VrcCompanion.Models;
 using VrcCompanion.Services;
+using VrcCompanion.ViewModels;
 using Xunit;
 
 namespace VrcCompanion.Tests;
@@ -31,6 +32,30 @@ public sealed class RequestTraceTests
     public void AnEndpointIsCountedWithoutItsIds(string path, string expected)
     {
         Assert.Equal(expected, RequestTrace.Group(path));
+    }
+
+    [Fact]
+    public void AFailedRequestIsNamedInTheFailureList()
+    {
+        RequestTrace.ResetForTests();
+        try
+        {
+            RequestTrace.Record("api", "GET", "avatars?user=me&n=100", 429, TimeSpan.Zero, TimeSpan.FromMilliseconds(80), throttled: true);
+
+            var failure = Assert.Single(RequestTrace.Failures());
+            Assert.Equal(429, failure.Status);
+            Assert.Contains("avatars", failure.Endpoint);
+            Assert.Contains("throttled", RequestTrace.SessionSummary());
+
+            var row = new RequestStatsViewModel();
+            Assert.True(row.HasFailures);
+            Assert.Equal("429", row.Failures[0].StatusText);
+            Assert.Contains("throttling", row.Failures[0].HintText);
+        }
+        finally
+        {
+            RequestTrace.ResetForTests();
+        }
     }
 
     [Fact]

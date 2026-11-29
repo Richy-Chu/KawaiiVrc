@@ -8,7 +8,17 @@ public sealed record SocialPerson(
     string AvatarUrl,
     TimeSpan Duration,
     int Sessions,
-    DateTimeOffset LastSeen);
+    DateTimeOffset LastSeen,
+    bool IsSelf = false);
+
+/// <summary>One visit with somebody: where, when, and for how long.</summary>
+public sealed record SocialSession(
+    string WorldId,
+    string WorldName,
+    string Location,
+    DateTimeOffset JoinedAt,
+    TimeSpan Duration,
+    int People);
 
 public sealed record SocialWorld(
     string WorldId,
@@ -49,7 +59,8 @@ public sealed class SocialSummary
     public static SocialSummary Build(
         IEnumerable<InstanceHistoryEntry>? entries,
         int rangeDays,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        string? selfUserId = null)
     {
         if (entries is null)
         {
@@ -125,7 +136,11 @@ public sealed class SocialSummary
                 person.AvatarUrl,
                 person.Duration,
                 person.Sessions,
-                person.LastSeen))
+                person.LastSeen,
+                // The account's own row is the loudest one on the page; saying so
+                // stops it reading as somebody else you happen to know.
+                !string.IsNullOrWhiteSpace(selfUserId) &&
+                string.Equals(person.UserId, selfUserId, StringComparison.Ordinal)))
             .ToList();
 
         var topWorlds = worlds.Values
@@ -160,6 +175,63 @@ public sealed class SocialSummary
             Days = lastWeek,
             RangeLabel = rangeDays > 0 ? $"Last {rangeDays} days" : "All time"
         };
+    }
+
+    /// <summary>
+    /// Every visit a person was in, newest first, from the same local history the
+    /// totals come from. Matching is by user id when the log recorded one, and by
+    /// the name it printed otherwise.
+    /// </summary>
+    public static IReadOnlyList<SocialSession> SessionsFor(
+        IEnumerable<InstanceHistoryEntry>? entries,
+        string? userId,
+        string? displayName)
+    {
+        if (entries is null)
+        {
+            return Array.Empty<SocialSession>();
+        }
+
+        var id = userId ?? string.Empty;
+        var name = (displayName ?? string.Empty).Trim();
+        var sessions = new List<SocialSession>();
+
+        foreach (var entry in entries)
+        {
+            if (entry is null || entry.IsPhotoSnapshot || entry.Players is null)
+            {
+                continue;
+            }
+
+            foreach (var player in entry.Players)
+            {
+                var matches = id.Length > 0
+                    ? string.Equals(player.UserId, id, StringComparison.Ordinal)
+                    : string.Equals(player.DisplayName?.Trim(), name, StringComparison.OrdinalIgnoreCase);
+                if (!matches)
+                {
+                    continue;
+                }
+
+                // A player can leave and come back inside one session, so each visit
+                // is its own row rather than one averaged block per instance.
+                foreach (var visit in player.Visits)
+                {
+                    var end = visit.LeftAt ?? visit.LastSeenAt;
+                    sessions.Add(new SocialSession(
+                        entry.WorldId,
+                        string.IsNullOrWhiteSpace(entry.WorldName) ? "Unknown world" : entry.WorldName,
+                        entry.Location ?? string.Empty,
+                        visit.JoinedAt,
+                        end > visit.JoinedAt ? end - visit.JoinedAt : TimeSpan.Zero,
+                        entry.Players.Count));
+                }
+            }
+        }
+
+        return sessions
+            .OrderByDescending(session => session.JoinedAt)
+            .ToList();
     }
 
     private sealed class PersonAccumulator

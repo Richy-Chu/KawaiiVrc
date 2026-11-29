@@ -223,7 +223,11 @@ public sealed class AsyncImage : FrameworkElement
             return;
         }
 
-        ImageOpacity = 0;
+        // The base value is already 1: the fade is an animation on top of it. If the
+        // animation never runs (a window that is not rendering, or animations turned
+        // off in Windows), the picture is still drawn instead of leaving a black tile
+        // waiting for an opacity that never arrives.
+        ImageOpacity = 1;
         BeginAnimation(
             ImageOpacityProperty,
             new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(240))

@@ -687,3 +687,142 @@ public sealed class DesktopWiringTests
             });
     }
 }
+
+/// <summary>
+/// The Social page has to say which row is the reader and let a session count be opened.
+/// Both come from the same local history, so they are pinned here.
+/// </summary>
+public sealed class SocialSelfAndSessionTests
+{
+    private static InstanceHistoryEntry Visit(
+        string worldId,
+        string worldName,
+        DateTimeOffset joined,
+        TimeSpan length,
+        string userId,
+        string name)
+    {
+        var entry = new InstanceHistoryEntry
+        {
+            Id = Guid.NewGuid().ToString("N"),
+            WorldId = worldId,
+            WorldName = worldName,
+            Location = worldId + ":1",
+            JoinedAt = joined,
+            LastSeenAt = joined + length
+        };
+
+        var player = entry.GetOrAddPlayer(userId, name);
+        player.StartVisit(joined);
+        player.Visits[^1].LeftAt = joined + length;
+        return entry;
+    }
+
+    [Fact]
+    public void TheSignedInAccountIsMarkedAsYou()
+    {
+        var now = new DateTimeOffset(2026, 5, 20, 12, 0, 0, TimeSpan.Zero);
+        var entries = new[]
+        {
+            Visit("wrld_a", "Alpha", now.AddDays(-1), TimeSpan.FromHours(2), "usr_me", "Richy"),
+            Visit("wrld_a", "Alpha", now.AddDays(-1), TimeSpan.FromHours(2), "usr_2", "Two")
+        };
+
+        var summary = SocialSummary.Build(entries, rangeDays: 7, now, selfUserId: "usr_me");
+
+        var me = Assert.Single(summary.People, person => person.IsSelf);
+        Assert.Equal("Richy", me.DisplayName);
+        Assert.DoesNotContain(summary.People, person => person.IsSelf && person.UserId != "usr_me");
+    }
+
+    [Fact]
+    public void EveryVisitWithAPersonIsItsOwnSessionNewestFirst()
+    {
+        var now = new DateTimeOffset(2026, 5, 20, 12, 0, 0, TimeSpan.Zero);
+        var entries = new[]
+        {
+            Visit("wrld_a", "Alpha", now.AddDays(-3), TimeSpan.FromHours(1), "usr_2", "Two"),
+            Visit("wrld_b", "Beta", now.AddDays(-1), TimeSpan.FromMinutes(40), "usr_2", "Two"),
+            Visit("wrld_c", "Gamma", now.AddDays(-1), TimeSpan.FromHours(3), "usr_3", "Three")
+        };
+
+        var sessions = SocialSummary.SessionsFor(entries, "usr_2", "Two");
+
+        Assert.Equal(2, sessions.Count);
+        Assert.Equal("Beta", sessions[0].WorldName);
+        Assert.Equal(TimeSpan.FromMinutes(40), sessions[0].Duration);
+        Assert.Equal("Alpha", sessions[1].WorldName);
+        Assert.DoesNotContain(sessions, session => session.WorldName == "Gamma");
+    }
+}
+
+public sealed class FavouritesPagingTests
+{
+    private static AvatarViewModel SeededViewModel(int count)
+    {
+        using var api = new VrcApiClient();
+        var vm = new AvatarViewModel(api);
+        var avatars = Enumerable.Range(0, count)
+            .Select(index => new Avatar { Id = $"avtr_{index}", Name = $"Avatar {index}" })
+            .ToList();
+        vm.SeedLibraryForTests(avatars);
+        vm.SeedFavoritesForTests(avatars);
+        return vm;
+    }
+
+    [Fact]
+    public void TheFavouritesPageOpensOnSlotOne()
+    {
+        var vm = SeededViewModel(30);
+        Assert.Equal("All favourite slots", vm.ActiveSlotText);
+
+        vm.OpenFavoritesSection();
+
+        Assert.Equal("Slot 1", vm.ActiveSlotText);
+        Assert.Contains(vm.FavoriteSlots, slot => slot.IsActive && slot.Label == "Slot 1");
+    }
+
+    [Fact]
+    public void AFavouriteSlotPagesAndReturnsToTheTop()
+    {
+        var vm = SeededViewModel(30);
+        vm.OpenFavoritesSection();
+
+        Assert.Equal(24, vm.FavoriteAvatars.Count);
+        Assert.Equal(2, vm.FavoritePageCount);
+        Assert.True(vm.HasNextFavoritePage);
+        var token = vm.FavoritePageToken;
+
+        vm.NextFavoritePage();
+
+        // The remainder is on page two, and the page change moved the list to the top.
+        Assert.Equal(6, vm.FavoriteAvatars.Count);
+        Assert.True(vm.FavoritePageToken > token);
+        Assert.True(vm.HasPreviousFavoritePage);
+        Assert.False(vm.HasNextFavoritePage);
+
+        vm.PreviousFavoritePage();
+        Assert.Equal(24, vm.FavoriteAvatars.Count);
+    }
+}
+
+public sealed class PinnedRailTests
+{
+    [Fact]
+    public void ARailThatCouldNotBeReadKeepsItsUnpinAffordance()
+    {
+        var rail = new PinnedWorldsViewModel { HasPinned = true };
+
+        Assert.True(rail.ShowRail);
+        Assert.True(rail.ShowEmptyRail);
+        Assert.Contains("could not be read", rail.EmptyRailText);
+
+        rail.Apply(new[]
+        {
+            new PinnedWorldItem("wrld_a", "Alpha", "", 1, 0, "Nobody you know is there", "wrld_a:1", true)
+        });
+
+        Assert.False(rail.ShowEmptyRail);
+        Assert.True(rail.ShowRail);
+    }
+}

@@ -130,6 +130,7 @@ public sealed class PinnedWorldsViewModel : ViewModelBase
             if (SetProperty(ref _isLoading, value))
             {
                 OnPropertyChanged(nameof(ShowRail));
+                RaiseStatus();
             }
         }
     }
@@ -142,8 +143,27 @@ public sealed class PinnedWorldsViewModel : ViewModelBase
 
     public bool HasWorlds => Worlds.Count > 0;
 
+    private bool _hasPinned;
+
+    /// <summary>
+    /// True while the account has pinned ids, even if reading one just failed. The
+    /// rail used to vanish on a failed read, which took away the only Unpin button
+    /// for a world the reader had pinned.
+    /// </summary>
+    public bool HasPinned
+    {
+        get => _hasPinned;
+        set
+        {
+            if (SetProperty(ref _hasPinned, value))
+            {
+                OnPropertyChanged(nameof(ShowRail));
+            }
+        }
+    }
+
     /// <summary>The rail takes no space at all until something is pinned.</summary>
-    public bool ShowRail => HasWorlds || IsLoading;
+    public bool ShowRail => HasPinned || HasWorlds || IsLoading;
 
     public void Apply(IReadOnlyList<PinnedWorldItem> items)
     {
@@ -158,6 +178,20 @@ public sealed class PinnedWorldsViewModel : ViewModelBase
 
         OnPropertyChanged(nameof(HasWorlds));
         OnPropertyChanged(nameof(ShowRail));
+        RaiseStatus();
+    }
+
+    /// <summary>Empty text while something is pinned but nothing could be read.</summary>
+    public string EmptyRailText => HasPinned && !HasWorlds && !IsLoading
+        ? "Pinned worlds could not be read right now. Refresh, or unpin below."
+        : string.Empty;
+
+    public bool ShowEmptyRail => EmptyRailText.Length > 0;
+
+    private void RaiseStatus()
+    {
+        OnPropertyChanged(nameof(EmptyRailText));
+        OnPropertyChanged(nameof(ShowEmptyRail));
     }
 
     public void Clear()
@@ -165,5 +199,6 @@ public sealed class PinnedWorldsViewModel : ViewModelBase
         Worlds.Clear();
         OnPropertyChanged(nameof(HasWorlds));
         OnPropertyChanged(nameof(ShowRail));
+        RaiseStatus();
     }
 }

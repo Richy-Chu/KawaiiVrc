@@ -16,6 +16,7 @@
         UseLayoutRounding="True"
         SnapsToDevicePixels="True">
     <Border BorderBrush="#3E2C58" BorderThickness="1" Background="#0B0714">
+      <Grid>
         <Grid Margin="12">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
@@ -25,20 +26,28 @@
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
-            <!-- Header, draggable -->
+            <!-- Header, draggable: the whole strip moves the window, not only the letters. -->
             <Grid Grid.Row="0"
+                  Background="Transparent"
                   MouseLeftButtonDown="OnHeaderDrag"
                   Margin="0,0,0,10">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center"
+                            ToolTip="Drag this bar to move the sidebar">
                     <Image Source="Assets/app-icon.png" Width="26" Height="26" />
                     <TextBlock VerticalAlignment="Center" Margin="8,0,0,0" FontSize="13" FontWeight="Bold">
                         <Run Text="Kawaii" Foreground="#F9A8D4" />
                         <Run Text="Vrc" Foreground="#C4B5FD" />
                     </TextBlock>
+                    <TextBlock Text="&#xE784;"
+                               FontFamily="Segoe MDL2 Assets"
+                               FontSize="10"
+                               Foreground="#806E9C"
+                               VerticalAlignment="Center"
+                               Margin="8,0,0,0" />
                 </StackPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal">
                     <Button Content="&#xE8A7;"
@@ -195,5 +204,28 @@
                        Foreground="#806E9C"
                        Margin="0,8,0,0" />
         </Grid>
+
+        <!-- A real grip: the window has no chrome, so the system one is never drawn. -->
+        <Thumb x:Name="ResizeGrip"
+               Width="18"
+               Height="18"
+               HorizontalAlignment="Right"
+               VerticalAlignment="Bottom"
+               Margin="0,0,2,2"
+               Cursor="SizeNWSE"
+               ToolTip="Drag to resize the sidebar"
+               DragDelta="OnResizeGrip">
+            <Thumb.Template>
+                <ControlTemplate TargetType="Thumb">
+                    <Grid Background="Transparent">
+                        <Path Data="M 2,16 L 16,2 M 8,16 L 16,8"
+                              Stroke="#6B5A8C"
+                              StrokeThickness="1.4"
+                              StrokeEndLineCap="Round" />
+                    </Grid>
+                </ControlTemplate>
+            </Thumb.Template>
+        </Thumb>
+      </Grid>
     </Border>
 </Window>

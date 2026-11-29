@@ -1057,7 +1057,9 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
                 case "favorites":
                     // Favourites have their own request so this tab fills in even
                     // when it is opened while the avatar library is still loading.
+                    // The page always opens on slot 1, not on every slot mixed.
                     _ = AvatarViewModel?.EnsureFavoritesAsync();
+                    AvatarViewModel?.OpenFavoritesSection();
                     break;
                 case "avatarsearch":
                     _ = AvatarViewModel?.EnsureLoadedAsync();

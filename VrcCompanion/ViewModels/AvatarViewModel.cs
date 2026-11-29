@@ -73,6 +73,8 @@ public sealed class AvatarViewModel : ViewModelBase
         SearchCommand = Track(new RelayCommand(ApplyFilter));
         PreviousAvatarPageCommand = Track(new RelayCommand(PreviousAvatarPage, () => HasPreviousAvatarPage));
         NextAvatarPageCommand = Track(new RelayCommand(NextAvatarPage, () => HasNextAvatarPage));
+        PreviousFavoritePageCommand = Track(new RelayCommand(PreviousFavoritePage, () => HasPreviousFavoritePage));
+        NextFavoritePageCommand = Track(new RelayCommand(NextFavoritePage, () => HasNextFavoritePage));
         RefreshCommand = Track(new AsyncRelayCommand(LoadAsync, () => !IsBusy));
         ToggleFavoriteCommand = Track(new AsyncRelayCommand<string>(ToggleFavoriteAsync, _ => !IsBusy));
         WearAvatarCommand = Track(new AsyncRelayCommand<string>(WearAvatarAsync, _ => !IsWearingAvatar));
@@ -296,7 +298,19 @@ public sealed class AvatarViewModel : ViewModelBase
 
     public string FavoritesSummaryText => _favoriteRecords.Count == 0
         ? HasLoaded ? "No favourite avatars yet. Star an avatar to save it to VRChat." : string.Empty
-        : $"{_favoriteRecords.Count} favourite{(_favoriteRecords.Count == 1 ? string.Empty : "s")} on VRChat · {FavoriteAvatars.Count} shown";
+        : $"{_favoriteRecords.Count} favourite{(_favoriteRecords.Count == 1 ? string.Empty : "s")} on VRChat · {_favoriteFiltered.Count} in this view";
+
+    /// <summary>
+    /// The empty state is about the view, not the whole account: the page opens on slot 1,
+    /// so an empty slot must not claim the account has no favourites.
+    /// </summary>
+    public string FavoritesEmptyTitle => _activeSlotTag is not null && _favoriteRecords.Count > 0
+        ? "Nothing in this slot"
+        : "No favourite avatars yet";
+
+    public string FavoritesEmptyText => _activeSlotTag is not null && _favoriteRecords.Count > 0
+        ? $"{ActiveSlotText} is empty. Pick another slot above, or click the active slot to show every slot."
+        : "Star an avatar on the Uploaded Avatars tab and it is saved to your VRChat favourites.";
 
     public string VrcPlusFavoritesText => IsVrcPlusAccount
         ? "VRC+ is active: you get the extra favourite slots (2–4)."
@@ -1414,8 +1428,96 @@ public sealed class AvatarViewModel : ViewModelBase
         }
 
         _activeSlotTag = string.Equals(_activeSlotTag, slot.Tag, StringComparison.Ordinal) ? null : slot.Tag;
+        _favoritePageIndex = 0;
+        _favoritePageToken++;
         BuildFavorites();
         OnPropertyChanged(nameof(ActiveSlotText));
+    }
+
+    /// <summary>
+    /// The Favourites section opens on slot 1. "All favourite slots" is still one
+    /// click away (click the active slot), but the page no longer starts by mixing
+    /// every slot together, which is not what a reader opening Favourites expects.
+    /// </summary>
+    public void OpenFavoritesSection()
+    {
+        if (_activeSlotTag is null)
+        {
+            _activeSlotTag = "avatars1";
+        }
+
+        _favoritePageToken++;
+        BuildFavorites();
+        OnPropertyChanged(nameof(ActiveSlotText));
+    }
+
+    /// <summary>Favourite cards on one page. The slot can hold up to 100 avatars.</summary>
+    private const int FavoritePageSize = 24;
+
+    private List<Avatar> _favoriteFiltered = new();
+    private int _favoritePageIndex;
+    private int _favoritePageToken;
+
+    public int FavoritePageCount => _favoriteFiltered.Count == 0
+        ? 0
+        : ((_favoriteFiltered.Count - 1) / FavoritePageSize) + 1;
+
+    public int FavoritePageNumber => FavoritePageCount == 0 ? 0 : _favoritePageIndex + 1;
+
+    public string FavoritePageText => FavoritePageCount <= 1
+        ? string.Empty
+        : $"Page {FavoritePageNumber} of {FavoritePageCount}";
+
+    public bool HasPreviousFavoritePage => _favoritePageIndex > 0;
+
+    public bool HasNextFavoritePage => _favoritePageIndex + 1 < FavoritePageCount;
+
+    /// <summary>Bumped on every page change so the list returns to the top of the new page.</summary>
+    public int FavoritePageToken => _favoritePageToken;
+
+    public IRelayCommand PreviousFavoritePageCommand { get; }
+
+    public IRelayCommand NextFavoritePageCommand { get; }
+
+    public void PreviousFavoritePage()
+    {
+        if (!HasPreviousFavoritePage)
+        {
+            return;
+        }
+
+        _favoritePageIndex--;
+        _favoritePageToken++;
+        BuildFavorites();
+    }
+
+    public void NextFavoritePage()
+    {
+        if (!HasNextFavoritePage)
+        {
+            return;
+        }
+
+        _favoritePageIndex++;
+        _favoritePageToken++;
+        BuildFavorites();
+    }
+
+    /// <summary>
+    /// Refreshes the page labels and buttons. The page token is bumped by the paging
+    /// actions themselves, not here: a hydrate or a live refresh rebuilds the list and
+    /// must not pull the reader back to the top.
+    /// </summary>
+    private void NotifyFavoritePagingChanged()
+    {
+        OnPropertyChanged(nameof(FavoritePageToken));
+        OnPropertyChanged(nameof(FavoritePageCount));
+        OnPropertyChanged(nameof(FavoritePageNumber));
+        OnPropertyChanged(nameof(FavoritePageText));
+        OnPropertyChanged(nameof(HasPreviousFavoritePage));
+        OnPropertyChanged(nameof(HasNextFavoritePage));
+        PreviousFavoritePageCommand.RaiseCanExecuteChanged();
+        NextFavoritePageCommand.RaiseCanExecuteChanged();
     }
 
     public int TotalCount
@@ -1711,7 +1813,26 @@ public sealed class AvatarViewModel : ViewModelBase
         }
         catch (VrcApiException ex)
         {
-            ErrorMessage = ex.Message;
+            // A page that arrives after VRChat starts throttling must not throw away
+            // the pages already in the grid. The tab says what is missing instead of
+            // replacing a partly loaded library with a rate-limit line.
+            if (_library.Count > 0)
+            {
+                StatusMessage = $"Showing {_library.Count:N0} avatars. VRChat slowed the rest ({ex.Message}) - Refresh in a minute to load them.";
+                HasLoaded = true;
+                NotifySummaryChanged();
+            }
+            else if (_api.TryGetCachedOwnAvatars(out var cached) && cached.Count > 0)
+            {
+                PublishLibrary(cached);
+                HasLoaded = true;
+                StatusMessage = $"Showing the avatars already loaded this session ({cached.Count:N0}). Refresh in a minute to read VRChat again.";
+                NotifySummaryChanged();
+            }
+            else
+            {
+                ErrorMessage = ex.Message;
+            }
         }
         catch (HttpRequestException)
         {
@@ -1918,6 +2039,15 @@ public sealed class AvatarViewModel : ViewModelBase
         _library = library.ToList();
         ApplyFilter();
     }
+
+    /// <summary>
+    /// The whole uploaded library as it stands, for a backup or an export. This is the
+    /// rows already read, never a new request.
+    /// </summary>
+    public IReadOnlyList<Avatar> LoadedLibrary => _library;
+
+    /// <summary>The favourite rows currently built (the visible slot and page).</summary>
+    public IReadOnlyList<Avatar> LoadedFavorites => _favoriteFiltered;
 
     /// <summary>Test seam: seeds the uploaded library without making an API request.</summary>
     internal void SeedLibraryForTests(IEnumerable<Avatar> avatars)
@@ -2408,7 +2538,14 @@ public sealed class AvatarViewModel : ViewModelBase
             shown.Add(avatar);
         }
 
-        foreach (var avatar in SortAvatars(shown, SelectedFavoriteSort))
+        _favoriteFiltered = SortAvatars(shown, SelectedFavoriteSort).ToList();
+        var lastPage = Math.Max(0, ((_favoriteFiltered.Count - 1) / FavoritePageSize));
+        _favoritePageIndex = Math.Max(0, Math.Min(_favoritePageIndex, lastPage));
+
+        FavoriteAvatars.Clear();
+        foreach (var avatar in _favoriteFiltered
+                     .Skip(_favoritePageIndex * FavoritePageSize)
+                     .Take(FavoritePageSize))
         {
             FavoriteAvatars.Add(avatar);
         }
@@ -2438,11 +2575,14 @@ public sealed class AvatarViewModel : ViewModelBase
             string.Equals(_activeSlotTag, "local", StringComparison.Ordinal)));
 
         OnPropertyChanged(nameof(FavoritesSummaryText));
+        OnPropertyChanged(nameof(FavoritesEmptyTitle));
+        OnPropertyChanged(nameof(FavoritesEmptyText));
         OnPropertyChanged(nameof(VrcPlusFavoritesText));
         OnPropertyChanged(nameof(IsVrcPlusAccount));
         OnPropertyChanged(nameof(HasUnresolvedFavorites));
         OnPropertyChanged(nameof(UnresolvedFavoritesText));
         OnPropertyChanged(nameof(ActiveSlotText));
+        NotifyFavoritePagingChanged();
     }
 
     /// <summary>
@@ -2881,12 +3021,22 @@ public sealed class AvatarViewModel : ViewModelBase
         catch (VrcApiException ex)
         {
             Debug.WriteLine(ex);
-            GlobalError = $"VRChat refused the search ({ex.StatusCode}): {ex.Message}";
+            // One refused provider is not a failed search: if any index answered,
+            // the grid keeps its rows and the note explains what was skipped.
+            GlobalError = GlobalResults.Count > 0
+                ? string.Empty
+                : $"VRChat refused the search ({ex.StatusCode}): {ex.Message}";
+            if (GlobalResults.Count > 0)
+            {
+                OnPropertyChanged(nameof(CommunityStatusText));
+            }
         }
         catch (Exception ex)
         {
             Debug.WriteLine(ex);
-            GlobalError = "Could not search VRChat avatars right now.";
+            GlobalError = GlobalResults.Count > 0
+                ? string.Empty
+                : "Could not search VRChat avatars right now.";
         }
         finally
         {

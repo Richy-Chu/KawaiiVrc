@@ -39,7 +39,21 @@ internal static class RequestTrace
     private static DateTimeOffset _sessionStart = DateTimeOffset.UtcNow;
     private static int _sessionRequests;
     private static int _sessionFailed;
+    private static int _sessionThrottled;
     private static TimeSpan _sessionQueued;
+
+    /// <summary>The last failures, so Settings can say what failed rather than only how many.</summary>
+    private static readonly Queue<FailureRecord> FailureLog = new();
+    private const int MaxFailures = 40;
+
+    /// <summary>One request that did not answer normally.</summary>
+    internal readonly record struct FailureRecord(
+        string Method,
+        string Endpoint,
+        string Path,
+        int Status,
+        TimeSpan Elapsed,
+        DateTimeOffset At);
 
     public static string FilePath => UserDataPaths.Combine(FileName);
 
@@ -104,6 +118,17 @@ internal static class RequestTrace
                 {
                     sessionCounter.Failed++;
                     _sessionFailed++;
+                    FailureLog.Enqueue(new FailureRecord(
+                        method,
+                        group,
+                        Shorten(path),
+                        status,
+                        elapsed,
+                        DateTimeOffset.Now));
+                    while (FailureLog.Count > MaxFailures)
+                    {
+                        FailureLog.Dequeue();
+                    }
                 }
 
                 _sessionRequests++;
@@ -112,6 +137,7 @@ internal static class RequestTrace
                 if (throttled)
                 {
                     _windowThrottled++;
+                    _sessionThrottled++;
                 }
 
                 if (DateTimeOffset.UtcNow - _windowStart >= Window)
@@ -194,6 +220,11 @@ internal static class RequestTrace
                 text.Append(", ").Append(_sessionFailed).Append(" failed");
             }
 
+            if (_sessionThrottled > 0)
+            {
+                text.Append(", ").Append(_sessionThrottled).Append(" throttled");
+            }
+
             if (_sessionQueued > TimeSpan.Zero)
             {
                 text.Append(", ").Append(_sessionQueued.TotalSeconds.ToString("0.0")).Append("s queued");
@@ -203,12 +234,26 @@ internal static class RequestTrace
         }
     }
 
+    /// <summary>The newest failed requests, newest first, for the Settings page.</summary>
+    internal static IReadOnlyList<FailureRecord> Failures(int count = 12)
+    {
+        lock (Gate)
+        {
+            return FailureLog
+                .Reverse()
+                .Take(Math.Max(1, count))
+                .ToList();
+        }
+    }
+
     internal static void ResetForTests()
     {
         lock (Gate)
         {
             Counters.Clear();
             SessionCounters.Clear();
+            FailureLog.Clear();
+            _sessionThrottled = 0;
             _windowStart = DateTimeOffset.UtcNow;
             _windowRequests = 0;
             _windowFailed = 0;

@@ -12,7 +12,22 @@ public sealed record SocialPersonRow(
     string AvatarUrl,
     string TimeText,
     string SessionsText,
-    double BarWidth);
+    double BarWidth,
+    bool IsSelf = false)
+{
+    /// <summary>The name with a plain "(you)" so the reader's own row is never read as a stranger.</summary>
+    public string Label => IsSelf ? $"{Name} (you)" : Name;
+
+    public string SelfBadge => IsSelf ? "YOU" : string.Empty;
+}
+
+/// <summary>One visit with the selected person, ready for the Social list.</summary>
+public sealed record SocialSessionRow(
+    string WorldId,
+    string WorldName,
+    string DetailText,
+    string TimeText,
+    string PeopleText);
 
 public sealed record SocialWorldRow(
     string WorldId,
@@ -46,9 +61,65 @@ public sealed class SocialViewModel : ViewModelBase
     private string _worldText = "0";
     private string _peopleText = "0";
 
+    /// <summary>Raised when a session row should open its world through the shell.</summary>
+    public event Action<string>? OpenSessionWorldRequested;
+
     public SocialViewModel()
     {
         RefreshCommand = new RelayCommand(() => Refresh(force: true));
+        ShowSessionsCommand = new RelayCommand<SocialPersonRow>(ShowSessions, row => row is not null);
+        CloseSessionsCommand = new RelayCommand(() =>
+        {
+            SelectedPerson = null;
+            Sessions.Clear();
+            OnPropertyChanged(nameof(SessionsSummaryText));
+        });
+        OpenSessionCommand = new RelayCommand<SocialSessionRow>(
+            row =>
+            {
+                if (row is not null && !string.IsNullOrWhiteSpace(row.WorldId))
+                {
+                    OpenSessionWorldRequested?.Invoke(row.WorldId);
+                }
+            },
+            row => row is not null && !string.IsNullOrWhiteSpace(row.WorldId));
+    }
+
+    /// <summary>
+    /// Lists every visit with one person. A session count on the page is a number;
+    /// this is the list behind it, so "3 sessions" can be looked at instead of
+    /// guessed at.
+    /// </summary>
+    private void ShowSessions(SocialPersonRow? row)
+    {
+        if (row is null)
+        {
+            return;
+        }
+
+        SelectedPerson = row;
+        Sessions.Clear();
+
+        var entries = _entries;
+        if (entries is not null)
+        {
+            var since = _rangeDays is { } range && range() > 0
+                ? DateTimeOffset.UtcNow.AddDays(-range())
+                : DateTimeOffset.MinValue;
+
+            foreach (var session in SocialSummary.SessionsFor(entries(), row.UserId, row.Name)
+                         .Where(session => (session.JoinedAt + session.Duration) >= since))
+            {
+                Sessions.Add(new SocialSessionRow(
+                    session.WorldId,
+                    session.WorldName,
+                    session.JoinedAt.ToLocalTime().ToString("ddd d MMM · HH:mm"),
+                    FormatDuration(session.Duration),
+                    session.People == 1 ? "1 person there" : $"{session.People} people there"));
+            }
+        }
+
+        OnPropertyChanged(nameof(SessionsSummaryText));
     }
 
     public ObservableCollection<SocialPersonRow> People { get; } = new();
@@ -57,7 +128,44 @@ public sealed class SocialViewModel : ViewModelBase
 
     public ObservableCollection<SocialDayRow> Days { get; } = new();
 
+    /// <summary>Every visit with <see cref="SelectedPersonName"/>, newest first.</summary>
+    public ObservableCollection<SocialSessionRow> Sessions { get; } = new();
+
+    private SocialPersonRow? _selectedPerson;
+
+    public SocialPersonRow? SelectedPerson
+    {
+        get => _selectedPerson;
+        private set
+        {
+            if (SetProperty(ref _selectedPerson, value))
+            {
+                OnPropertyChanged(nameof(HasSelectedPerson));
+                OnPropertyChanged(nameof(SessionsTitle));
+            }
+        }
+    }
+
+    public bool HasSelectedPerson => SelectedPerson is not null;
+
+    public string SessionsTitle => SelectedPerson is null
+        ? string.Empty
+        : $"Sessions with {SelectedPerson.Name}";
+
+    public string SessionsSummaryText => Sessions.Count switch
+    {
+        0 => "No visits recorded with them in this range.",
+        1 => "1 visit in this range. Click one to open that world.",
+        var count => $"{count:N0} visits in this range. Click one to open that world."
+    };
+
     public RelayCommand RefreshCommand { get; }
+
+    public RelayCommand<SocialPersonRow> ShowSessionsCommand { get; }
+
+    public RelayCommand CloseSessionsCommand { get; }
+
+    public RelayCommand<SocialSessionRow> OpenSessionCommand { get; }
 
     public bool IsLoading
     {
@@ -122,6 +230,9 @@ public sealed class SocialViewModel : ViewModelBase
         _rangeDays = rangeDays;
     }
 
+    /// <summary>The signed-in account, so its own row can be labelled "(you)".</summary>
+    public string SelfUserId { get; set; } = string.Empty;
+
     /// <summary>Only the visible section refreshes, so a background tab costs nothing.</summary>
     public void SetActive(bool active)
     {
@@ -160,7 +271,8 @@ public sealed class SocialViewModel : ViewModelBase
             }
 
             var days = range();
-            var summary = await Task.Run(() => SocialSummary.Build(entries(), days, DateTimeOffset.UtcNow))
+            var self = SelfUserId;
+            var summary = await Task.Run(() => SocialSummary.Build(entries(), days, DateTimeOffset.UtcNow, self))
                 .ConfigureAwait(false);
             _lastBuilt = DateTimeOffset.UtcNow;
 
@@ -197,7 +309,8 @@ public sealed class SocialViewModel : ViewModelBase
                 person.AvatarUrl,
                 FormatDuration(person.Duration),
                 person.Sessions == 1 ? "1 session" : $"{person.Sessions} sessions",
-                Bar(person.Duration, summary.People.Count > 0 ? summary.People[0].Duration : TimeSpan.Zero)));
+                Bar(person.Duration, summary.People.Count > 0 ? summary.People[0].Duration : TimeSpan.Zero),
+                person.IsSelf));
         }
 
         Worlds.Clear();
@@ -219,7 +332,7 @@ public sealed class SocialViewModel : ViewModelBase
             Days.Add(new SocialDayRow(
                 day.Day.ToString("ddd"),
                 day.Duration == TimeSpan.Zero ? "–" : FormatDuration(day.Duration),
-                longest == TimeSpan.Zero ? 2 : Math.Max(2, day.Duration.TotalMinutes / longest.TotalMinutes * 64)));
+                longest == TimeSpan.Zero ? 2 : Math.Max(4, day.Duration.TotalMinutes / longest.TotalMinutes * 92)));
         }
 
         RangeLabel = summary.RangeLabel;

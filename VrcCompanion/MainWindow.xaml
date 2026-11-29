@@ -1923,72 +1923,115 @@
                     </Grid>
                 </Border>
 
-                <!-- Pinned worlds: public instances and who is in them, read once per visit. -->
-                <Border Style="{StaticResource Card}" Padding="14,12" Margin="0,0,0,10"
+                <!-- Pinned worlds: a compact rail, so pinning one never pushes the world list off screen. -->
+                <Border Style="{StaticResource Card}" Padding="14,10" Margin="0,0,0,10"
                         Visibility="{Binding PinnedWorldsViewModel.ShowRail, Converter={StaticResource BoolToVis}}">
                     <StackPanel>
-                        <Grid>
+                        <Grid Margin="0,0,0,8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <TextBlock Text="Pinned worlds" Style="{StaticResource SectionTitle}" />
-                            <TextBlock Grid.Column="1" Text="{Binding PinnedWorldsViewModel.StatusText}" Style="{StaticResource MutedText}" VerticalAlignment="Center" />
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="Pinned worlds" Style="{StaticResource SectionTitle}" VerticalAlignment="Center" />
+                                <TextBlock Text="{Binding PinnedWorldsViewModel.StatusText}"
+                                           Style="{StaticResource MutedText}"
+                                           VerticalAlignment="Center"
+                                           Margin="10,0,0,0" />
+                            </StackPanel>
+                            <Button Grid.Column="1"
+                                    Style="{StaticResource SmallButton}"
+                                    Content="Refresh"
+                                    ToolTip="Read the pinned worlds again"
+                                    Command="{Binding RefreshPinnedWorldsCommand}" />
                         </Grid>
-                        <ItemsControl ItemsSource="{Binding PinnedWorldsViewModel.Worlds}" Margin="0,8,0,0">
-                            <ItemsControl.ItemsPanel>
-                                <ItemsPanelTemplate>
-                                    <WrapPanel Orientation="Horizontal" />
-                                </ItemsPanelTemplate>
-                            </ItemsControl.ItemsPanel>
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate>
-                                    <Border Width="248" Margin="0,0,8,8" CornerRadius="12" Background="{StaticResource PanelAltBrush}"
-                                            BorderBrush="{StaticResource SoftBorderBrush}" BorderThickness="1" Padding="10">
-                                        <Grid>
-                                            <Grid.RowDefinitions>
-                                                <RowDefinition Height="Auto" />
-                                                <RowDefinition Height="Auto" />
-                                            </Grid.RowDefinitions>
-                                            <Grid>
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" />
-                                                </Grid.ColumnDefinitions>
-                                                <Border Width="34" Height="34" CornerRadius="9" ClipToBounds="True" Background="{StaticResource InputBrush}">
-                                                    <Grid>
-                                                        <TextBlock Text="{Binding Initial}" FontSize="12" Foreground="#B4A4D6" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                                        <controls:AsyncImage SourceUrl="{Binding ThumbnailUrl}" DecodeWidth="72" CornerRadius="9" />
-                                                    </Grid>
-                                                </Border>
-                                                <StackPanel Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="Center">
-                                                    <TextBlock Text="{Binding Name}" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                                                    <TextBlock Text="{Binding InstanceText}" FontSize="9.5" Foreground="#806E9C" />
-                                                    <TextBlock Text="{Binding FriendsText}" FontSize="9.5" Foreground="#34D399"
-                                                               TextTrimming="CharacterEllipsis"
-                                                               Visibility="{Binding HasFriends, Converter={StaticResource BoolToVis}}" />
+
+                        <TextBlock Text="{Binding PinnedWorldsViewModel.EmptyRailText}"
+                                   Style="{StaticResource MutedText}"
+                                   TextWrapping="Wrap"
+                                   Margin="0,0,0,8"
+                                   Visibility="{Binding PinnedWorldsViewModel.ShowEmptyRail, Converter={StaticResource BoolToVis}}" />
+
+                        <ScrollViewer HorizontalScrollBarVisibility="Auto"
+                                      VerticalScrollBarVisibility="Disabled"
+                                      Visibility="{Binding PinnedWorldsViewModel.HasWorlds, Converter={StaticResource BoolToVis}}">
+                            <ItemsControl ItemsSource="{Binding PinnedWorldsViewModel.Worlds}">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <StackPanel Orientation="Horizontal" />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Width="238" Margin="0,0,8,0" CornerRadius="11" Background="{StaticResource PanelAltBrush}"
+                                                BorderBrush="{StaticResource SoftBorderBrush}" BorderThickness="1" Padding="9,8">
+                                            <StackPanel>
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <Border Width="32" Height="32" CornerRadius="8" ClipToBounds="True" Background="{StaticResource InputBrush}">
+                                                        <Grid>
+                                                            <TextBlock Text="{Binding Initial}" FontSize="11" Foreground="#B4A4D6" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                            <controls:AsyncImage SourceUrl="{Binding ThumbnailUrl}" DecodeWidth="64" CornerRadius="8" />
+                                                        </Grid>
+                                                    </Border>
+                                                    <StackPanel Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding Name}" FontSize="11.5" FontWeight="SemiBold"
+                                                                   TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}" />
+                                                        <TextBlock Text="{Binding InstanceText}" FontSize="9.5" Foreground="#806E9C" />
+                                                        <TextBlock Text="{Binding FriendsText}" FontSize="9.5" Foreground="#34D399"
+                                                                   TextTrimming="CharacterEllipsis"
+                                                                   ToolTip="{Binding FriendsText}"
+                                                                   Visibility="{Binding HasFriends, Converter={StaticResource BoolToVis}}" />
+                                                    </StackPanel>
+                                                </Grid>
+                                                <StackPanel Orientation="Horizontal" Margin="0,7,0,0">
+                                                    <Button Style="{StaticResource SmallButton}" Content="Join"
+                                                            Command="{Binding JoinCommand}" CommandParameter="{Binding}" />
+                                                    <Button Style="{StaticResource SmallButton}" Content="Open" Margin="6,0,0,0"
+                                                            Command="{Binding OpenCommand}" CommandParameter="{Binding}" />
+                                                    <Button Style="{StaticResource GhostButton}" Content="Unpin" Padding="7,3" FontSize="10" Margin="6,0,0,0"
+                                                            Command="{Binding UnpinCommand}" CommandParameter="{Binding}" />
                                                 </StackPanel>
-                                            </Grid>
-                                            <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,8,0,0">
-                                                <Button Style="{StaticResource PrimaryButton}" Content="Join" Padding="12,4" FontSize="10.5"
-                                                        Command="{Binding JoinCommand}" CommandParameter="{Binding}" />
-                                                <Button Style="{StaticResource SecondaryButton}" Content="Open" Padding="10,4" FontSize="10.5" Margin="6,0,0,0"
-                                                        Command="{Binding OpenCommand}" CommandParameter="{Binding}" />
-                                                <Button Style="{StaticResource GhostButton}" Content="Unpin" Padding="8,4" FontSize="10.5" Margin="6,0,0,0"
-                                                        Command="{Binding UnpinCommand}" CommandParameter="{Binding}" />
                                             </StackPanel>
-                                        </Grid>
-                                    </Border>
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
-                        <Grid Margin="0,2,0,0">
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+
+                        <Grid Margin="0,8,0,0">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <TextBox Style="{StaticResource InputBox}" Tag="Pin a world: paste wrld_… or a VRChat world link"
-                                     Text="{Binding PinWorldInput, UpdateSourceTrigger=PropertyChanged}" />
-                            <Button Grid.Column="1" Style="{StaticResource SecondaryButton}" Content="Pin world" Command="{Binding PinWorldCommand}" Margin="8,0,0,0" />
+                            <Grid>
+                                <TextBox Style="{StaticResource InputBox}"
+                                         Height="32"
+                                         Padding="10,0"
+                                         VerticalContentAlignment="Center"
+                                         Text="{Binding PinWorldInput, UpdateSourceTrigger=PropertyChanged}" />
+                                <TextBlock Text="Pin a world: paste wrld_… or a VRChat world link"
+                                           Margin="12,0,0,0"
+                                           VerticalAlignment="Center"
+                                           Foreground="{StaticResource DimBrush}"
+                                           FontSize="11"
+                                           IsHitTestVisible="False">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding PinWorldInput}" Value="">
+                                                    <Setter Property="Visibility" Value="Visible" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </Grid>
+                            <Button Grid.Column="1" Style="{StaticResource SecondaryButton}" Content="Pin world"
+                                    Padding="12,5" Margin="8,0,0,0" Command="{Binding PinWorldCommand}" />
                         </Grid>
                     </StackPanel>
                 </Border>
@@ -2567,29 +2610,143 @@
                                                TextWrapping="Wrap"
                                                Margin="0,4,0,0" />
 
-                                    <ItemsControl ItemsSource="{Binding RequestStats.Rows}"
-                                                  Margin="0,8,0,0"
-                                                  Visibility="{Binding RequestStats.HasRows, Converter={StaticResource BoolToVis}}">
-                                        <ItemsControl.ItemTemplate>
-                                            <DataTemplate>
-                                                <Grid Margin="0,2,0,0">
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="*" />
-                                                        <ColumnDefinition Width="Auto" />
-                                                    </Grid.ColumnDefinitions>
-                                                    <TextBlock Text="{Binding Endpoint}"
-                                                               FontSize="11"
-                                                               FontWeight="SemiBold"
-                                                               Foreground="{StaticResource TextBrush}"
-                                                               TextTrimming="CharacterEllipsis" />
-                                                    <TextBlock Grid.Column="1"
-                                                               Text="{Binding Detail}"
-                                                               Style="{StaticResource MutedText}"
-                                                               Margin="10,0,0,0" />
-                                                </Grid>
-                                            </DataTemplate>
-                                        </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
+                                    <!-- A real table: one column per number, so a failing endpoint
+                                         stands out instead of being buried in a sentence. -->
+                                    <Border Margin="0,12,0,0"
+                                            Background="{StaticResource InputBrush}"
+                                            BorderBrush="{StaticResource SoftBorderBrush}"
+                                            BorderThickness="1"
+                                            CornerRadius="9"
+                                            Padding="10,8"
+                                            Visibility="{Binding RequestStats.HasRows, Converter={StaticResource BoolToVis}}">
+                                        <StackPanel>
+                                            <Grid Margin="0,0,0,6">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="58" />
+                                                    <ColumnDefinition Width="58" />
+                                                    <ColumnDefinition Width="72" />
+                                                    <ColumnDefinition Width="72" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="ENDPOINT" Style="{StaticResource FieldLabel}" />
+                                                <TextBlock Grid.Column="1" Text="READS" Style="{StaticResource FieldLabel}" TextAlignment="Right" />
+                                                <TextBlock Grid.Column="2" Text="FAILED" Style="{StaticResource FieldLabel}" TextAlignment="Right" />
+                                                <TextBlock Grid.Column="3" Text="AVERAGE" Style="{StaticResource FieldLabel}" TextAlignment="Right" />
+                                                <TextBlock Grid.Column="4" Text="SLOWEST" Style="{StaticResource FieldLabel}" TextAlignment="Right" />
+                                            </Grid>
+                                            <ItemsControl ItemsSource="{Binding RequestStats.Rows}">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <Border BorderBrush="{StaticResource SoftBorderBrush}"
+                                                                BorderThickness="0,1,0,0"
+                                                                Padding="0,5">
+                                                            <Grid>
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="*" />
+                                                                    <ColumnDefinition Width="58" />
+                                                                    <ColumnDefinition Width="58" />
+                                                                    <ColumnDefinition Width="72" />
+                                                                    <ColumnDefinition Width="72" />
+                                                                </Grid.ColumnDefinitions>
+                                                                <TextBlock Text="{Binding Endpoint}"
+                                                                           FontSize="11"
+                                                                           FontWeight="SemiBold"
+                                                                           Foreground="{StaticResource TextBrush}"
+                                                                           TextTrimming="CharacterEllipsis"
+                                                                           ToolTip="{Binding Endpoint}"
+                                                                           VerticalAlignment="Center" />
+                                                                <TextBlock Grid.Column="1" Text="{Binding CountText}"
+                                                                           Style="{StaticResource MutedText}" TextAlignment="Right" VerticalAlignment="Center" />
+                                                                <TextBlock Grid.Column="2" Text="{Binding FailedText}"
+                                                                           TextAlignment="Right" VerticalAlignment="Center">
+                                                                    <TextBlock.Style>
+                                                                        <Style TargetType="TextBlock" BasedOn="{StaticResource MutedText}">
+                                                                            <Style.Triggers>
+                                                                                <DataTrigger Binding="{Binding HasFailures}" Value="True">
+                                                                                    <Setter Property="Foreground" Value="{StaticResource ErrorTextBrush}" />
+                                                                                    <Setter Property="FontWeight" Value="SemiBold" />
+                                                                                </DataTrigger>
+                                                                            </Style.Triggers>
+                                                                        </Style>
+                                                                    </TextBlock.Style>
+                                                                </TextBlock>
+                                                                <TextBlock Grid.Column="3" Text="{Binding AverageText}"
+                                                                           Style="{StaticResource MutedText}" TextAlignment="Right" VerticalAlignment="Center" />
+                                                                <TextBlock Grid.Column="4" Text="{Binding MaxText}"
+                                                                           TextAlignment="Right" VerticalAlignment="Center">
+                                                                    <TextBlock.Style>
+                                                                        <Style TargetType="TextBlock" BasedOn="{StaticResource MutedText}">
+                                                                            <Style.Triggers>
+                                                                                <DataTrigger Binding="{Binding IsSlow}" Value="True">
+                                                                                    <Setter Property="Foreground" Value="{StaticResource AccentHoverBrush}" />
+                                                                                    <Setter Property="FontWeight" Value="SemiBold" />
+                                                                                </DataTrigger>
+                                                                            </Style.Triggers>
+                                                                        </Style>
+                                                                    </TextBlock.Style>
+                                                                </TextBlock>
+                                                            </Grid>
+                                                        </Border>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <StackPanel Margin="0,12,0,0">
+                                        <TextBlock Text="WHAT FAILED" Style="{StaticResource FieldLabel}" />
+                                        <TextBlock Text="{Binding RequestStats.FailuresHint}"
+                                                   Style="{StaticResource MutedText}"
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,3,0,0" />
+                                        <ItemsControl ItemsSource="{Binding RequestStats.Failures}"
+                                                      Margin="0,6,0,0"
+                                                      Visibility="{Binding RequestStats.HasFailures, Converter={StaticResource BoolToVis}}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Grid Margin="0,0,0,5">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="58" />
+                                                            <ColumnDefinition Width="88" />
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBlock Text="{Binding TimeText}" Style="{StaticResource MutedText}" VerticalAlignment="Center" />
+                                                        <Border Grid.Column="1"
+                                                                CornerRadius="5"
+                                                                Padding="6,2"
+                                                                HorizontalAlignment="Left"
+                                                                VerticalAlignment="Center">
+                                                            <Border.Style>
+                                                                <Style TargetType="Border">
+                                                                    <Setter Property="Background" Value="#33EF4444" />
+                                                                    <Style.Triggers>
+                                                                        <DataTrigger Binding="{Binding IsThrottle}" Value="True">
+                                                                            <Setter Property="Background" Value="#33F59E0B" />
+                                                                        </DataTrigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </Border.Style>
+                                                            <TextBlock Text="{Binding StatusText}"
+                                                                       FontSize="9.5"
+                                                                       FontWeight="Bold"
+                                                                       Foreground="{StaticResource TextBrush}" />
+                                                        </Border>
+                                                        <StackPanel Grid.Column="2" Margin="8,0,8,0" VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding Endpoint}" FontSize="11" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                                            <TextBlock Text="{Binding HintText}" FontSize="10" Foreground="#C4B5FD" TextTrimming="CharacterEllipsis" />
+                                                        </StackPanel>
+                                                        <TextBlock Grid.Column="3" Text="{Binding Detail}"
+                                                                   Style="{StaticResource MutedText}"
+                                                                   TextTrimming="CharacterEllipsis"
+                                                                   MaxWidth="220"
+                                                                   VerticalAlignment="Center"
+                                                                   ToolTip="{Binding Detail}" />
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </StackPanel>
 
                                     <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
                                         <Button Style="{StaticResource SecondaryButton}"
@@ -2800,6 +2957,225 @@
                                     <TextBlock Text="{Binding BackupStatusText}" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,8,0,0" />
                                     <TextBlock Text="A restore is staged and applied on the next start, before anything opens those files."
                                                Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,6,0,0" />
+
+                                    <!-- The lists a reinstall loses that the data zip does not hold: friends,
+                                         avatar metadata, and the uploaded avatars with their pictures. -->
+                                    <TextBlock Text="Also back up" Style="{StaticResource FieldLabel}" Margin="0,14,0,0" />
+                                    <TextBlock Text="Friends and avatar lists as JSON. Uploaded avatars are saved differently: their name and picture go into a folder, because VRChat only accepts a re-upload from its Unity SDK."
+                                               Style="{StaticResource MutedText}"
+                                               TextWrapping="Wrap"
+                                               Margin="0,3,0,8" />
+                                    <WrapPanel>
+                                        <Button Style="{StaticResource SecondaryButton}"
+                                                Content="Back up friends"
+                                                Command="{Binding BackupFriendsCommand}"
+                                                Margin="0,0,8,8" />
+                                        <Button Style="{StaticResource SecondaryButton}"
+                                                Content="Back up avatar lists"
+                                                Command="{Binding BackupAvatarsCommand}"
+                                                Margin="0,0,8,8" />
+                                        <Button Style="{StaticResource SecondaryButton}"
+                                                Content="Back up uploaded avatars"
+                                                Command="{Binding BackupUploadedAvatarsCommand}"
+                                                Margin="0,0,8,8" />
+                                        <Button x:Name="ReuploadButton"
+                                                Style="{StaticResource PrimaryButton}"
+                                                Content="Re-upload helper…"
+                                                Command="{Binding OpenReuploadHelperCommand}"
+                                                Margin="0,0,8,8" />
+                                        <Button Style="{StaticResource GhostButton}"
+                                                Content="Open avatar backup folder"
+                                                Command="{Binding OpenAvatarBackupFolderCommand}"
+                                                Margin="0,0,8,8" />
+                                    </WrapPanel>
+
+                                    <Popup PlacementTarget="{Binding ElementName=ReuploadButton}"
+                                           Placement="Bottom"
+                                           StaysOpen="True"
+                                           AllowsTransparency="True"
+                                           HorizontalOffset="0"
+                                           VerticalOffset="6"
+                                           IsOpen="{Binding IsReuploadOpen, Mode=OneWay}">
+                                        <Border Width="540"
+                                                MaxHeight="620"
+                                                Background="{StaticResource PanelBrush}"
+                                                BorderBrush="{StaticResource BorderBrush}"
+                                                BorderThickness="1"
+                                                CornerRadius="14"
+                                                Padding="18">
+                                            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                                <StackPanel>
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBlock Text="Re-upload uploaded avatars" Style="{StaticResource SectionTitle}" />
+                                                        <Button Grid.Column="1"
+                                                                Style="{StaticResource GhostButton}"
+                                                                Content="Close"
+                                                                Padding="10,4"
+                                                                Command="{Binding CloseReuploadCommand}" />
+                                                    </Grid>
+                                                    <TextBlock Text="{Binding ReuploadNote}"
+                                                               Style="{StaticResource MutedText}"
+                                                               TextWrapping="Wrap"
+                                                               Margin="0,6,0,10" />
+
+                                                    <TextBlock Text="Re-upload to" Style="{StaticResource FieldLabel}" />
+                                                    <ComboBox ItemsSource="{Binding ReuploadAccounts}"
+                                                              SelectedItem="{Binding ReuploadTarget, Mode=TwoWay}"
+                                                              DisplayMemberPath="Label"
+                                                              Margin="0,4,0,4"
+                                                              MinHeight="32" />
+                                                    <TextBlock Text="{Binding ReuploadTargetText}"
+                                                               Style="{StaticResource MutedText}"
+                                                               TextWrapping="Wrap" />
+                                                    <TextBlock Text="{Binding ReuploadSummaryText}"
+                                                               Style="{StaticResource MutedText}"
+                                                               TextWrapping="Wrap"
+                                                               Margin="0,4,0,12" />
+
+                                                    <Border Style="{StaticResource Card}"
+                                                            Padding="12"
+                                                            Visibility="{Binding HasReuploadItems, Converter={StaticResource BoolToVis}}">
+                                                        <StackPanel>
+                                                            <Border Background="{StaticResource InputBrush}"
+                                                                    CornerRadius="10"
+                                                                    Height="190"
+                                                                    HorizontalAlignment="Stretch">
+                                                                <Grid>
+                                                                    <TextBlock Text="No picture was saved for this one"
+                                                                               Style="{StaticResource MutedText}"
+                                                                               TextWrapping="Wrap"
+                                                                               TextAlignment="Center"
+                                                                               HorizontalAlignment="Center"
+                                                                               VerticalAlignment="Center"
+                                                                               Margin="18"
+                                                                               Visibility="{Binding CurrentReupload.HasImage, Converter={StaticResource InverseBoolToVis}}" />
+                                                                    <Image Source="{Binding CurrentReupload.ImagePath}"
+                                                                           Stretch="Uniform"
+                                                                           Margin="4" />
+                                                                </Grid>
+                                                            </Border>
+                                                            <TextBlock Text="{Binding CurrentReupload.Title}"
+                                                                       FontSize="14"
+                                                                       FontWeight="SemiBold"
+                                                                       TextWrapping="Wrap"
+                                                                       Margin="0,10,0,2" />
+                                                            <TextBlock Text="{Binding CurrentReupload.Subtitle}"
+                                                                       Style="{StaticResource MutedText}" />
+                                                            <TextBlock Text="{Binding CurrentReupload.StateText}"
+                                                                       FontSize="10.5"
+                                                                       Foreground="{StaticResource AccentHoverBrush}"
+                                                                       Margin="0,3,0,0" />
+
+                                                            <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                                                                <Button Style="{StaticResource SecondaryButton}"
+                                                                        Content="Previous"
+                                                                        Command="{Binding PreviousReuploadCommand}"
+                                                                        Padding="12,5"
+                                                                        Margin="0,0,8,0" />
+                                                                <TextBlock Text="{Binding ReuploadPositionText}"
+                                                                           Style="{StaticResource MutedText}"
+                                                                           VerticalAlignment="Center"
+                                                                           Margin="0,0,8,0" />
+                                                                <Button Style="{StaticResource SecondaryButton}"
+                                                                        Content="Next"
+                                                                        Command="{Binding NextReuploadCommand}"
+                                                                        Padding="12,5" />
+                                                            </StackPanel>
+                                                            <WrapPanel Margin="0,8,0,0">
+                                                                <Button Style="{StaticResource SecondaryButton}"
+                                                                        Content="Copy name"
+                                                                        Command="{Binding CopyReuploadNameCommand}"
+                                                                        Margin="0,0,8,6" />
+                                                                <Button Style="{StaticResource SecondaryButton}"
+                                                                        Content="Open PNG"
+                                                                        Command="{Binding OpenReuploadImageCommand}"
+                                                                        Margin="0,0,8,6" />
+                                                                <Button Style="{StaticResource PrimaryButton}"
+                                                                        Content="Mark re-uploaded"
+                                                                        Command="{Binding MarkReuploadedCommand}"
+                                                                        Margin="0,0,8,6" />
+                                                            </WrapPanel>
+                                                        </StackPanel>
+                                                    </Border>
+
+                                                    <TextBlock Text="Nothing saved yet. Use “Back up uploaded avatars” above; that saves every name and picture into this list."
+                                                               Style="{StaticResource MutedText}"
+                                                               TextWrapping="Wrap"
+                                                               Margin="0,4,0,0"
+                                                               Visibility="{Binding HasReuploadItems, Converter={StaticResource InverseBoolToVis}}" />
+                                                </StackPanel>
+                                            </ScrollViewer>
+                                        </Border>
+                                    </Popup>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Which local store exists, how big it is, and which one was written last. -->
+                            <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                                <StackPanel>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="Your data" Style="{StaticResource SectionTitle}" />
+                                        <Button Grid.Column="1"
+                                                Style="{StaticResource GhostButton}"
+                                                Content="Refresh"
+                                                Padding="10,4"
+                                                Command="{Binding RefreshDataHealthCommand}" />
+                                    </Grid>
+                                    <TextBlock Text="Each store in %LOCALAPPDATA%\VrcCompanion, read from the files themselves: which one exists, its size, and when it was last written."
+                                               Style="{StaticResource MutedText}"
+                                               TextWrapping="Wrap"
+                                               Margin="0,3,0,8" />
+                                    <TextBlock Text="{Binding DataHealthText}"
+                                               FontSize="11"
+                                               Foreground="{StaticResource AccentHoverBrush}"
+                                               TextWrapping="Wrap"
+                                               Margin="0,0,0,8" />
+                                    <ItemsControl ItemsSource="{Binding DataFiles}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Border BorderBrush="{StaticResource SoftBorderBrush}"
+                                                        BorderThickness="0,1,0,0"
+                                                        Padding="0,5">
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="70" />
+                                                            <ColumnDefinition Width="110" />
+                                                            <ColumnDefinition Width="64" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <StackPanel>
+                                                            <TextBlock Text="{Binding Label}" FontSize="11" FontWeight="SemiBold" />
+                                                            <TextBlock Text="{Binding FileName}" FontSize="9.5" Foreground="#9C8BBB" />
+                                                        </StackPanel>
+                                                        <TextBlock Grid.Column="1" Text="{Binding SizeText}"
+                                                                   Style="{StaticResource MutedText}" VerticalAlignment="Center" />
+                                                        <TextBlock Grid.Column="2" Text="{Binding UpdatedText}"
+                                                                   Style="{StaticResource MutedText}" VerticalAlignment="Center" />
+                                                        <Border Grid.Column="3"
+                                                                Background="{StaticResource AccentSoftBrush}"
+                                                                CornerRadius="5"
+                                                                Padding="5,2"
+                                                                HorizontalAlignment="Right"
+                                                                VerticalAlignment="Center"
+                                                                Visibility="{Binding NewestBadge, Converter={StaticResource StringEmptyToVis}}">
+                                                            <TextBlock Text="{Binding NewestBadge}"
+                                                                       FontSize="8"
+                                                                       FontWeight="Bold"
+                                                                       Foreground="{StaticResource AccentHoverBrush}" />
+                                                        </Border>
+                                                    </Grid>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
                                 </StackPanel>
                             </Border>
 
@@ -3082,6 +3458,14 @@
                                                 HorizontalAlignment="Center"
                                                 VerticalAlignment="Top">
                                             <Grid>
+                                                <!-- The initial shows whenever the picture is missing or
+                                                     still decoding, so a card never reads as a black tile. -->
+                                                <TextBlock Text="{Binding Monogram}"
+                                                           FontSize="44"
+                                                           FontWeight="SemiBold"
+                                                           Foreground="#33FFFFFF"
+                                                           HorizontalAlignment="Center"
+                                                           VerticalAlignment="Center" />
                                                 <controls:AsyncImage SourceUrl="{Binding ThumbnailUrl}"
                                                                      DecodeWidth="160">
                                                     <controls:AsyncImage.Style>
@@ -3388,6 +3772,12 @@
                                                             Background="{StaticResource InputBrush}"
                                                             HorizontalAlignment="Center">
                                                         <Grid>
+                                                            <TextBlock Text="{Binding Monogram}"
+                                                                       FontSize="38"
+                                                                       FontWeight="SemiBold"
+                                                                       Foreground="#33FFFFFF"
+                                                                       HorizontalAlignment="Center"
+                                                                       VerticalAlignment="Center" />
                                                             <controls:AsyncImage SourceUrl="{Binding ThumbnailUrl}" DecodeWidth="160">
                                                                 <controls:AsyncImage.Style>
                                                                     <Style TargetType="{x:Type controls:AsyncImage}">
@@ -3529,7 +3919,8 @@
         <DataTemplate x:Key="FavoritesTemplate">
             <ScrollViewer VerticalScrollBarVisibility="Auto"
                           HorizontalScrollBarVisibility="Disabled"
-                          Padding="16,2,12,12">
+                          Padding="16,2,12,12"
+                          behaviors:ScrollViewerBehavior.PageToken="{Binding AvatarViewModel.FavoritePageToken}">
                 <StackPanel>
                     <Border Style="{StaticResource Card}" Margin="0,0,0,14">
                         <StackPanel>
@@ -3744,6 +4135,13 @@
                                                         Background="{StaticResource InputBrush}"
                                                         HorizontalAlignment="Center">
                                                     <Grid>
+                                                        <!-- No picture reported: the initial stands in instead of a black box. -->
+                                                        <TextBlock Text="{Binding Monogram}"
+                                                                   FontSize="46"
+                                                                   FontWeight="SemiBold"
+                                                                   Foreground="#33FFFFFF"
+                                                                   HorizontalAlignment="Center"
+                                                                   VerticalAlignment="Center" />
                                                         <controls:AsyncImage SourceUrl="{Binding ThumbnailUrl}" DecodeWidth="256">
                                                             <controls:AsyncImage.Style>
                                                                 <Style TargetType="{x:Type controls:AsyncImage}">
@@ -3826,6 +4224,29 @@
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
 
+                    <!-- A favourite slot can hold a hundred avatars; the page keeps the
+                         list short, and Next returns the list to the top of the new page. -->
+                    <StackPanel Orientation="Horizontal"
+                                HorizontalAlignment="Center"
+                                Margin="0,2,0,10">
+                        <Button Style="{StaticResource SecondaryButton}"
+                                Content="Previous"
+                                Padding="18,8"
+                                Margin="0,0,10,0"
+                                Command="{Binding AvatarViewModel.PreviousFavoritePageCommand}"
+                                IsEnabled="{Binding AvatarViewModel.HasPreviousFavoritePage}" />
+                        <TextBlock Text="{Binding AvatarViewModel.FavoritePageText}"
+                                   Foreground="{StaticResource MutedBrush}"
+                                   FontSize="11"
+                                   VerticalAlignment="Center"
+                                   Margin="0,0,10,0" />
+                        <Button Style="{StaticResource SecondaryButton}"
+                                Content="Next"
+                                Padding="22,8"
+                                Command="{Binding AvatarViewModel.NextFavoritePageCommand}"
+                                IsEnabled="{Binding AvatarViewModel.HasNextFavoritePage}" />
+                    </StackPanel>
+
                     <Border Style="{StaticResource EmptyStateCard}"
                             Visibility="{Binding AvatarViewModel.FavoriteAvatars.Count, Converter={StaticResource IntToVis}, ConverterParameter=invert}">
                         <StackPanel>
@@ -3834,13 +4255,13 @@
                                        FontSize="26"
                                        Foreground="{StaticResource AccentHoverBrush}"
                                        HorizontalAlignment="Center" />
-                            <TextBlock Text="No favourite avatars yet"
+                            <TextBlock Text="{Binding AvatarViewModel.FavoritesEmptyTitle}"
                                        FontSize="13"
                                        FontWeight="SemiBold"
                                        Foreground="{StaticResource TextBrush}"
                                        TextAlignment="Center"
                                        Margin="0,10,0,4" />
-                            <TextBlock Text="Star an avatar on the Uploaded Avatars tab and it is saved to your VRChat favourites."
+                            <TextBlock Text="{Binding AvatarViewModel.FavoritesEmptyText}"
                                        Style="{StaticResource MutedText}"
                                        TextAlignment="Center"
                                        TextWrapping="Wrap" />
@@ -6760,10 +7181,21 @@
                                 </ItemsControl.ItemsPanel>
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
+                                        <!-- The per-day total is the number the page is read for, so it is legible: bold, 12 px, full text colour. -->
                                         <StackPanel HorizontalAlignment="Center">
-                                            <TextBlock Text="{Binding TimeText}" FontSize="9.5" Foreground="{StaticResource MutedBrush}" HorizontalAlignment="Center" Margin="0,0,0,4" />
-                                            <Rectangle Width="22" Height="{Binding BarHeight}" RadiusX="4" RadiusY="4" Fill="{StaticResource AccentBrush}" VerticalAlignment="Bottom" />
-                                            <TextBlock Text="{Binding Label}" FontSize="10" Foreground="#806E9C" HorizontalAlignment="Center" Margin="0,5,0,0" />
+                                            <TextBlock Text="{Binding TimeText}"
+                                                       FontSize="12"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{StaticResource TextBrush}"
+                                                       HorizontalAlignment="Center"
+                                                       Margin="0,0,0,6" />
+                                            <Rectangle Width="30" Height="{Binding BarHeight}" RadiusX="5" RadiusY="5" Fill="{StaticResource AccentBrush}" VerticalAlignment="Bottom" />
+                                            <TextBlock Text="{Binding Label}"
+                                                       FontSize="11.5"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="#B4A4D6"
+                                                       HorizontalAlignment="Center"
+                                                       Margin="0,6,0,0" />
                                         </StackPanel>
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
@@ -6785,31 +7217,59 @@
                                 <ItemsControl ItemsSource="{Binding SocialViewModel.People}" Visibility="{Binding SocialViewModel.HasPeople, Converter={StaticResource BoolToVis}}">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
-                                            <Button Cursor="Hand" Background="Transparent" BorderThickness="0"
-                                                    HorizontalContentAlignment="Stretch" Padding="0" Margin="0,0,0,4"
-                                                    ToolTip="{Binding Name}"
-                                                    Command="{Binding DataContext.OpenSocialPersonCommand, RelativeSource={RelativeSource AncestorType=Window}}"
-                                                    CommandParameter="{Binding}">
-                                                <Grid>
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" />
-                                                    </Grid.ColumnDefinitions>
-                                                    <Border Width="28" Height="28" CornerRadius="8" Background="#1E1738" ClipToBounds="True">
-                                                        <Grid>
-                                                            <TextBlock Text="{Binding Initial}" FontSize="10.5" Foreground="#B4A4D6" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                                            <controls:AsyncImage SourceUrl="{Binding AvatarUrl}" DecodeWidth="64" CornerRadius="8" />
-                                                        </Grid>
-                                                    </Border>
-                                                    <StackPanel Grid.Column="1" Margin="8,0,8,0" VerticalAlignment="Center">
-                                                        <TextBlock Text="{Binding Name}" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                                                        <Rectangle Width="{Binding BarWidth}" Height="4" RadiusX="2" RadiusY="2" Fill="{StaticResource AccentBrush}" HorizontalAlignment="Left" Margin="0,3,0,0" />
-                                                    </StackPanel>
-                                                    <StackPanel Grid.Column="2" VerticalAlignment="Center">
-                                                        <TextBlock Text="{Binding TimeText}" FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Right" />
-                                                        <TextBlock Text="{Binding SessionsText}" FontSize="9.5" Foreground="#806E9C" HorizontalAlignment="Right" />
-                                                    </StackPanel>
-                                                </Grid>
-                                            </Button>
+                                            <Grid Margin="0,0,0,4">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <Button Cursor="Hand" Background="Transparent" BorderThickness="0"
+                                                        HorizontalContentAlignment="Stretch" Padding="0"
+                                                        ToolTip="Open their profile"
+                                                        Command="{Binding DataContext.OpenSocialPersonCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                        CommandParameter="{Binding}">
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <Border Width="28" Height="28" CornerRadius="8" Background="#1E1738" ClipToBounds="True">
+                                                            <Grid>
+                                                                <TextBlock Text="{Binding Initial}" FontSize="10.5" Foreground="#B4A4D6" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                                <controls:AsyncImage SourceUrl="{Binding AvatarUrl}" DecodeWidth="64" CornerRadius="8" />
+                                                            </Grid>
+                                                        </Border>
+                                                        <StackPanel Grid.Column="1" Margin="8,0,8,0" VerticalAlignment="Center">
+                                                            <StackPanel Orientation="Horizontal">
+                                                                <TextBlock Text="{Binding Label}" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                                                <Border Background="{StaticResource AccentSoftBrush}"
+                                                                        CornerRadius="5"
+                                                                        Padding="5,1"
+                                                                        Margin="6,0,0,0"
+                                                                        VerticalAlignment="Center"
+                                                                        Visibility="{Binding SelfBadge, Converter={StaticResource StringEmptyToVis}}">
+                                                                    <TextBlock Text="{Binding SelfBadge}"
+                                                                               FontSize="8"
+                                                                               FontWeight="Bold"
+                                                                               Foreground="{StaticResource AccentHoverBrush}" />
+                                                                </Border>
+                                                            </StackPanel>
+                                                            <Rectangle Width="{Binding BarWidth}" Height="4" RadiusX="2" RadiusY="2" Fill="{StaticResource AccentBrush}" HorizontalAlignment="Left" Margin="0,3,0,0" />
+                                                        </StackPanel>
+                                                        <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="0,0,8,0">
+                                                            <TextBlock Text="{Binding TimeText}" FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Right" />
+                                                            <TextBlock Text="{Binding SessionsText}" FontSize="9.5" Foreground="#9C8BBB" HorizontalAlignment="Right" />
+                                                        </StackPanel>
+                                                    </Grid>
+                                                </Button>
+                                                <Button Grid.Column="1"
+                                                        Style="{StaticResource GhostButton}"
+                                                        Content="Sessions"
+                                                        Padding="7,3"
+                                                        FontSize="10"
+                                                        VerticalAlignment="Center"
+                                                        ToolTip="Every visit you shared, newest first"
+                                                        Command="{Binding DataContext.SocialViewModel.ShowSessionsCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                        CommandParameter="{Binding}" />
+                                            </Grid>
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
@@ -6851,6 +7311,72 @@
                             </StackPanel>
                         </Border>
                     </Grid>
+
+                    <!-- The list behind a session count: every visit with one person, newest first. -->
+                    <Border Style="{StaticResource Card}"
+                            Margin="0,0,0,14"
+                            Visibility="{Binding SocialViewModel.HasSelectedPerson, Converter={StaticResource BoolToVis}}">
+                        <StackPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <TextBlock Text="{Binding SocialViewModel.SessionsTitle}" Style="{StaticResource SectionTitle}" />
+                                    <TextBlock Text="{Binding SocialViewModel.SessionsSummaryText}"
+                                               Style="{StaticResource MutedText}"
+                                               TextWrapping="Wrap"
+                                               Margin="0,3,0,0" />
+                                </StackPanel>
+                                <Button Grid.Column="1"
+                                        Style="{StaticResource GhostButton}"
+                                        Content="Close"
+                                        Padding="10,4"
+                                        VerticalAlignment="Top"
+                                        Command="{Binding SocialViewModel.CloseSessionsCommand}" />
+                            </Grid>
+
+                            <ItemsControl ItemsSource="{Binding SocialViewModel.Sessions}" Margin="0,10,0,0">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Button Cursor="Hand"
+                                                Background="Transparent"
+                                                BorderThickness="0"
+                                                HorizontalContentAlignment="Stretch"
+                                                Padding="0"
+                                                Margin="0,0,0,4"
+                                                ToolTip="Open this world"
+                                                Command="{Binding DataContext.SocialViewModel.OpenSessionCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                CommandParameter="{Binding}">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <Border Width="8" Height="8" CornerRadius="4" Background="{StaticResource AccentBrush}" VerticalAlignment="Center" Margin="0,0,9,0" />
+                                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding WorldName}"
+                                                               FontSize="11.5"
+                                                               FontWeight="SemiBold"
+                                                               TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock Text="{Binding DetailText}"
+                                                               FontSize="10"
+                                                               Foreground="#9C8BBB"
+                                                               Margin="0,1,0,0" />
+                                                </StackPanel>
+                                                <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="10,0,0,0">
+                                                    <TextBlock Text="{Binding TimeText}" FontSize="11.5" FontWeight="SemiBold" HorizontalAlignment="Right" />
+                                                    <TextBlock Text="{Binding PeopleText}" FontSize="9.5" Foreground="#9C8BBB" HorizontalAlignment="Right" />
+                                                </StackPanel>
+                                            </Grid>
+                                        </Button>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Border>
 
                     <TextBlock Text="Everything here is computed from your own local logs. Nothing is sent anywhere."
                                Style="{StaticResource MutedText}" TextWrapping="Wrap" />

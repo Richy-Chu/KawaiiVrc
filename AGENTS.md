@@ -12,7 +12,7 @@ newer SDK may be the local default: to check SDK 8 compatibility, write a `globa
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.182**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.183**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -128,6 +128,61 @@ file inline and never freed it.
 
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
+
+### What 1.0.183 changed
+
+- **The sidebar is a window you can actually place.** Its header grid had no background, so only the
+  letters and buttons were hit-testable: the empty part of the bar never started `DragMove`. It is
+  now `Background="Transparent"` across the strip, carries a drag hint, has a real resize `Thumb`
+  (a chrome-less window never draws the system grip) and remembers its bounds in settings
+  (`CompactWindowLeft/Top/Width/Height`). `SetMainWindowVisible` no longer closes it: opening a
+  profile from a row raised the main window, which used to take the sidebar away at the same moment.
+  Lock and panic still close it deliberately.
+- **Panic closes VRChat, not KawaiiVrc.** `PanicAsync` now records whether `Close VRChat` was asked
+  for and whether `LaunchService.CloseGameAsync` succeeded. With it on, the window stays up and says
+  what happened ("VRChat is closed" or "VRChat did not close - it is still running"); only a panic
+  without that option hides the window. Before, the app always hid itself, which read as panic
+  closing the app while the game kept running.
+- **The pinned rail is a rail, not a wall.** The card is a compact horizontal strip of 238 px cards
+  with a real placeholder in a one-line pin box, spaced Refresh, and an empty state that still offers
+  Unpin when a read failed (`PinnedWorldsViewModel.HasPinned`). Previously `ShowRail` was false when a
+  failed read left no rows, so the only Unpin button disappeared with it.
+- **Social says which row is you, and a session count opens.** `SocialSummary.Build` takes the signed-in
+  user id and marks that `SocialPerson` as `IsSelf`; the row shows `(you)` and a YOU chip. Every person
+  row has a **Sessions** button: `SocialSummary.SessionsFor` turns each player visit into a row (world,
+  local time, length, people there), newest first, and the Social page lists them under the two columns.
+  The per-day totals are 12 px semibold over 30 px bars instead of 9.5 px over 22 px.
+- **Favourites is paged, opens on slot 1 and returns to the top.** `FavoriteAvatars` is now one page of
+  24 (`FavoritePageSize`), with Previous/Next, page text and `FavoritePageToken` bound to the list's
+  `ScrollViewerBehavior.PageToken`. `OpenFavoritesSection` selects `avatars1` the first time instead of
+  mixing every slot; clicking a slot still toggles it, and the page resets to 0 on a slot change.
+  The token is bumped by the paging actions only, so a hydrate/refresh does not yank the reader up.
+- **A throttled avatar library keeps what it read.** `VrcApiClient.GetAllAvatarsAsync` returns the pages
+  already collected when a later page answers 429 instead of throwing them away, and
+  `TryGetCachedOwnAvatars` lets a reload fall back to this session's library. `AvatarViewModel.LoadAsync`
+  then shows the avatars with a soft note ("Showing N avatars. VRChat slowed the rest") rather than
+  replacing a partly loaded grid with "VRChat's rate limit was reached". A search that gets rows from
+  any index no longer turns red because one provider or VRChat's own search failed.
+- **A picture that never fades in is no longer a black tile.** `AsyncImage` set `ImageOpacity = 0` and
+  relied on the animation to bring it to 1; if the animation did not run the decoded image stayed
+  invisible over the dark placeholder. The base value is 1 and the fade animates on top of it. Avatar
+  cards also draw `Avatar.Monogram` behind the picture, so a missing record shows its initial.
+- **Settings → Advanced → Requests is a table with a failure list.** The endpoint rows are columns
+  (reads, failed, average, slowest) with failures and slow requests coloured; below it, **What failed**
+  lists the newest failures from `RequestTrace.Failures()` with a plain-language cause (429 throttling,
+  401 session, 404 expired invite, 0 timeout). `SessionSummary` counts throttled requests.
+- **Data settings backs up the lists, not just the data folder.** *Back up friends* writes a JSON of
+  every friend (id, name, trust, status, location, avatar); *Back up avatar lists* writes the uploaded
+  and favourite rows; *Back up uploaded avatars* saves each name and PNG under
+  `%LOCALAPPDATA%\VrcCompanion\avatar-backups\<account>` with a `reuploaded` flag. The **Re-upload
+  helper** popup walks that list one at a time - picture, name, creator, Previous/Next, Copy name,
+  Open PNG, Mark re-uploaded - and lets the reader pick which saved account to upload while signed in.
+  VRChat exposes no web endpoint that uploads an avatar (that is the Unity SDK), so this is a
+  checklist with the files ready, not an automatic upload; the popup says so.
+- **Tests: 1236.** `SocialSelfAndSessionTests` (the `(you)` row and per-visit sessions, newest first),
+  `FavouritesPagingTests` (slot 1 on open, 24/6 pages, token moves on Next and back), `PinnedRailTests`
+  (a failed read keeps the rail and its Unpin), `AFailedRequestIsNamedInTheFailureList` (429 recorded
+  and explained).
 
 ### What 1.0.182 changed
 

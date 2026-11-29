@@ -94,6 +94,9 @@ public sealed partial class MainViewModel
         _social.Configure(
             () => CurrentUser is { } user ? BuildMediaHistory(user.Id) : Array.Empty<InstanceHistoryEntry>(),
             () => _settings.SocialRangeDays);
+        _social.SelfUserId = CurrentUser?.Id ?? string.Empty;
+        _social.OpenSessionWorldRequested += worldId => _ = OpenContinuityWorldAsync(worldId);
+        _pinnedWorlds.HasPinned = _settings.PinnedWorldIds.Count > 0;
         _pinnedWorlds.JoinRequested += item => _ = JoinPinnedWorldAsync(item);
         _pinnedWorlds.OpenRequested += item => OpenPinnedWorld(item);
         _pinnedWorlds.UnpinRequested += item => UnpinWorld(item.WorldId);
@@ -153,7 +156,11 @@ public sealed partial class MainViewModel
         CopyIntegrationUrlCommand = Track(new RelayCommand(CopyIntegrationUrl));
         AddStatusRuleCommand = Track(new RelayCommand(AddStatusRule));
         RemoveStatusRuleCommand = Track(new RelayCommand<StatusRule>(RemoveStatusRule, rule => rule is not null));
-        RefreshSocialCommand = Track(new RelayCommand(() => _social.Refresh(force: true)));
+        RefreshSocialCommand = Track(new RelayCommand(() =>
+        {
+            _social.SelfUserId = CurrentUser?.Id ?? string.Empty;
+            _social.Refresh(force: true);
+        }));
         RefreshPinnedWorldsCommand = Track(new RelayCommand(() => _ = RefreshPinnedWorldsAsync(force: true)));
         TogglePinnedWorldCommand = Track(new RelayCommand<WorldItem>(TogglePinnedWorld, world => world is not null));
         ExportMediaFavoritesCommand = Track(new AsyncRelayCommand(
@@ -163,6 +170,18 @@ public sealed partial class MainViewModel
         OpenSocialPersonCommand = Track(new RelayCommand<SocialPersonRow>(OpenSocialPerson, row => row is not null));
         OpenSocialWorldCommand = Track(new AsyncRelayCommand<string>(id => OpenContinuityWorldAsync(id), id => !string.IsNullOrWhiteSpace(id)));
         PinWorldCommand = Track(new RelayCommand(PinWorldFromInput, () => !string.IsNullOrWhiteSpace(PinWorldInput)));
+        BackupFriendsCommand = Track(new AsyncRelayCommand(BackupFriendsAsync, () => !IsBusy));
+        BackupAvatarsCommand = Track(new AsyncRelayCommand(BackupAvatarsAsync, () => !IsBusy));
+        BackupUploadedAvatarsCommand = Track(new AsyncRelayCommand(BackupUploadedAvatarsAsync, () => !IsBusy));
+        OpenReuploadHelperCommand = Track(new RelayCommand(OpenReuploadHelper));
+        CloseReuploadCommand = Track(new RelayCommand(() => IsReuploadOpen = false));
+        NextReuploadCommand = Track(new RelayCommand(NextReupload, () => HasNextReupload));
+        PreviousReuploadCommand = Track(new RelayCommand(PreviousReupload, () => HasPreviousReupload));
+        MarkReuploadedCommand = Track(new RelayCommand(MarkReuploaded, () => CurrentReupload is not null));
+        CopyReuploadNameCommand = Track(new RelayCommand(CopyReuploadName, () => CurrentReupload is not null));
+        OpenReuploadImageCommand = Track(new RelayCommand(OpenReuploadImage, () => !string.IsNullOrWhiteSpace(CurrentReupload?.ImagePath)));
+        OpenAvatarBackupFolderCommand = Track(new RelayCommand(OpenAvatarBackupFolder));
+        RefreshDataHealthCommand = Track(new RelayCommand(RefreshDataHealth));
     }
 
     // ------------------------------------------------------------- queries
@@ -233,6 +252,7 @@ public sealed partial class MainViewModel
         }
 
         PinWorldInput = string.Empty;
+        _pinnedWorlds.HasPinned = true;
         _ = RefreshPinnedWorldsAsync(force: true);
     }
 
@@ -300,15 +320,63 @@ public sealed partial class MainViewModel
     /// <summary>A status line the window can report (a hotkey that is already taken).</summary>
     public void NotifyInfo(string message) => InfoMessage = message;
 
-    /// <summary>The window tells the shell when its visible state changes.</summary>
+    /// <summary>
+    /// The window tells the shell when its visible state changes. The sidebar is
+    /// deliberately not closed here: a profile opened from a sidebar row shows the
+    /// main window over it, and taking the sidebar away at that moment was the
+    /// reason a click appeared to close it.
+    /// </summary>
     public void SetMainWindowVisible(bool visible)
     {
-        if (visible && _compactWindow is { IsVisible: true })
+    }
+
+    /// <summary>Puts the sidebar back where it was left, inside the visible desktop.</summary>
+    public void RestoreCompactBounds(Window window)
+    {
+        if (_settings.CompactWindowWidth is not > 0 || _settings.CompactWindowHeight is not > 0)
         {
-            // The sidebar is a glare-free view of the same state; the main
-            // window is the fuller one, so the sidebar steps aside.
-            SetCompactMode(false);
+            window.WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            return;
         }
+
+        var width = Math.Max(window.MinWidth, _settings.CompactWindowWidth ?? window.Width);
+        var height = Math.Max(window.MinHeight, _settings.CompactWindowHeight ?? window.Height);
+        var left = _settings.CompactWindowLeft ?? window.Left;
+        var top = _settings.CompactWindowTop ?? window.Top;
+
+        var virtualLeft = SystemParameters.VirtualScreenLeft;
+        var virtualTop = SystemParameters.VirtualScreenTop;
+        var virtualRight = virtualLeft + SystemParameters.VirtualScreenWidth;
+        var virtualBottom = virtualTop + SystemParameters.VirtualScreenHeight;
+
+        // A monitor that was unplugged must not leave the window off screen.
+        if (left + 80 > virtualRight || top + 60 > virtualBottom || left < virtualLeft - 20 || top < virtualTop - 20)
+        {
+            window.WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            return;
+        }
+
+        window.WindowStartupLocation = WindowStartupLocation.Manual;
+        window.Width = width;
+        window.Height = height;
+        window.Left = left;
+        window.Top = top;
+    }
+
+    /// <summary>Remembers the sidebar's bounds once it is closed, so the next open is where it was.</summary>
+    public void SaveCompactBounds(Window window)
+    {
+        var bounds = window.RestoreBounds;
+        if (bounds.IsEmpty || bounds.Width <= 0 || bounds.Height <= 0)
+        {
+            return;
+        }
+
+        _settings.CompactWindowLeft = bounds.Left;
+        _settings.CompactWindowTop = bounds.Top;
+        _settings.CompactWindowWidth = bounds.Width;
+        _settings.CompactWindowHeight = bounds.Height;
+        _settingsStore.Save();
     }
 
     // --------------------------------------------------------------- lock
@@ -374,6 +442,8 @@ public sealed partial class MainViewModel
     /// </summary>
     public async Task PanicAsync()
     {
+        var gameCloseRequested = false;
+        var gameClosed = false;
         try
         {
             if (_settings.PanicStopChatbox && ChatboxViewModel is not null)
@@ -398,14 +468,34 @@ public sealed partial class MainViewModel
 
             if (_settings.PanicCloseGame)
             {
-                await LaunchService.CloseGameAsync().ConfigureAwait(true);
+                gameCloseRequested = true;
+                gameClosed = await LaunchService.CloseGameAsync().ConfigureAwait(true);
             }
         }
         finally
         {
             CloseCompactWindow();
-            HideMainWindowRequested?.Invoke();
-            InfoMessage = "Panic: chatbox stopped and the window is out of the way. Press your hotkey to come back.";
+
+            // A panic that closes VRChat keeps its own window up, so the reader can
+            // see that the client was closed and what panic did. Hiding the app in
+            // that case looked exactly like panic closing KawaiiVrc instead. With
+            // "Close VRChat" off, panic still puts the window out of the way, but
+            // only when a tray icon exists to bring it back (HideToTray already
+            // minimises instead of stranding the app when there is none).
+            if (gameCloseRequested)
+            {
+                ShowMainWindowRequested?.Invoke();
+            }
+            else
+            {
+                HideMainWindowRequested?.Invoke();
+            }
+
+            InfoMessage = gameCloseRequested
+                ? gameClosed
+                    ? "Panic: the chatbox is stopped, your status is offline and VRChat is closed."
+                    : "Panic: the chatbox is stopped and your status is offline. VRChat did not close - it is still running."
+                : "Panic: chatbox stopped and the window is out of the way. Press your hotkey to come back.";
         }
     }
 
@@ -910,6 +1000,9 @@ public sealed partial class MainViewModel
     {
         if (string.Equals(key, "social", StringComparison.Ordinal))
         {
+            // The account can change while the app runs, so the "(you)" row is
+            // decided from the session that is signed in now.
+            _social.SelfUserId = CurrentUser?.Id ?? string.Empty;
             _social.SetActive(true);
         }
 
@@ -921,6 +1014,7 @@ public sealed partial class MainViewModel
         if (string.Equals(key, "settings", StringComparison.Ordinal))
         {
             OnPropertyChanged(nameof(BackupStatusText));
+            RefreshDataHealth();
         }
     }
 
@@ -1024,6 +1118,7 @@ public sealed partial class MainViewModel
         {
             _settings.PinnedWorldIds.Add(world.Id);
             _settingsStore.Save();
+            _pinnedWorlds.HasPinned = true;
             world.IsPinned = true;
             InfoMessage = $"{world.Name} is pinned. Its public instances and friends show on the Worlds page.";
             _ = RefreshPinnedWorldsAsync(force: true);
@@ -1034,6 +1129,7 @@ public sealed partial class MainViewModel
     {
         _settings.PinnedWorldIds.RemoveAll(id => string.Equals(id, worldId, StringComparison.Ordinal));
         _settingsStore.Save();
+        _pinnedWorlds.HasPinned = _settings.PinnedWorldIds.Count > 0;
         foreach (var world in Worlds)
         {
             if (string.Equals(world.Id, worldId, StringComparison.Ordinal))
@@ -1339,8 +1435,9 @@ public sealed partial class MainViewModel
         }
 
         // Works for someone met in an instance who is not on the friends list:
-        // the popup reads the record by id, so no list entry is needed.
-        OpenUserProfile(row.UserId, row.Name, row.AvatarUrl);
+        // the popup reads the record by id, so no list entry is needed. The window
+        // is raised first in case it was behind something.
+        OpenProfilePopup(row.UserId, row.Name, row.AvatarUrl);
     }
 
     // ------------------------------------------------------------- media
@@ -1824,6 +1921,448 @@ public sealed partial class MainViewModel
         }
     }
 
+    // ------------------------------------------------ friend/avatar backups
+
+    /// <summary>The uploaded avatars on disk, walked one at a time by the re-upload popup.</summary>
+    public ObservableCollection<UploadedAvatarItem> ReuploadItems { get; } = new();
+
+    /// <summary>Accounts a re-upload can be aimed at; the app's own saved sessions.</summary>
+    public ObservableCollection<ReuploadAccountOption> ReuploadAccounts { get; } = new();
+
+    private UploadedAvatarBackup? _reuploadBackup;
+    private int _reuploadIndex;
+    private bool _isReuploadOpen;
+    private ReuploadAccountOption? _reuploadTarget;
+
+    public bool IsReuploadOpen
+    {
+        get => _isReuploadOpen;
+        private set => SetProperty(ref _isReuploadOpen, value);
+    }
+
+    public int ReuploadIndex
+    {
+        get => _reuploadIndex;
+        private set
+        {
+            if (SetProperty(ref _reuploadIndex, value))
+            {
+                OnPropertyChanged(nameof(CurrentReupload));
+                OnPropertyChanged(nameof(ReuploadPositionText));
+                OnPropertyChanged(nameof(HasNextReupload));
+                OnPropertyChanged(nameof(HasPreviousReupload));
+                NextReuploadCommand.RaiseCanExecuteChanged();
+                PreviousReuploadCommand.RaiseCanExecuteChanged();
+                MarkReuploadedCommand.RaiseCanExecuteChanged();
+                CopyReuploadNameCommand.RaiseCanExecuteChanged();
+                OpenReuploadImageCommand.RaiseCanExecuteChanged();
+            }
+        }
+    }
+
+    public UploadedAvatarItem? CurrentReupload => ReuploadItems.Count == 0 || _reuploadIndex >= ReuploadItems.Count
+        ? null
+        : ReuploadItems[_reuploadIndex];
+
+    public bool HasReuploadItems => ReuploadItems.Count > 0;
+
+    public bool HasNextReupload => _reuploadIndex + 1 < ReuploadItems.Count;
+
+    public bool HasPreviousReupload => _reuploadIndex > 0;
+
+    public string ReuploadPositionText => ReuploadItems.Count == 0
+        ? "Nothing saved yet"
+        : $"{_reuploadIndex + 1} of {ReuploadItems.Count}";
+
+    public string ReuploadSummaryText
+    {
+        get
+        {
+            if (_reuploadBackup is null)
+            {
+                return "Back up your uploaded avatars first; that saves each name and picture here.";
+            }
+
+            var done = _reuploadBackup.Avatars.Count(item => item.Reuploaded);
+            return $"{done:N0} of {_reuploadBackup.Avatars.Count:N0} marked as re-uploaded. Saved {_reuploadBackup.SavedAt.LocalDateTime:g}.";
+        }
+    }
+
+    /// <summary>
+    /// VRChat has no web endpoint that uploads an avatar - that is the Unity SDK - so this
+    /// popup is a checklist, not an automatic upload: it keeps the name and PNG for one
+    /// avatar at a time and remembers which ones were put back on which account.
+    /// </summary>
+    public string ReuploadNote => "VRChat only accepts an avatar upload from its Unity SDK. This walks the saved list one at a time so you can copy the name, keep the PNG, and upload it signed in as the account chosen below.";
+
+    public ReuploadAccountOption? ReuploadTarget
+    {
+        get => _reuploadTarget;
+        set
+        {
+            if (SetProperty(ref _reuploadTarget, value))
+            {
+                OnPropertyChanged(nameof(ReuploadTargetText));
+            }
+        }
+    }
+
+    public string ReuploadTargetText => ReuploadTarget is null
+        ? "No saved account to aim at."
+        : $"Upload it while signed in as {ReuploadTarget.DisplayName}.";
+
+    public AsyncRelayCommand BackupFriendsCommand { get; private set; } = null!;
+    public AsyncRelayCommand BackupAvatarsCommand { get; private set; } = null!;
+    public AsyncRelayCommand BackupUploadedAvatarsCommand { get; private set; } = null!;
+
+    public RelayCommand OpenReuploadHelperCommand { get; private set; } = null!;
+    public RelayCommand CloseReuploadCommand { get; private set; } = null!;
+    public RelayCommand NextReuploadCommand { get; private set; } = null!;
+    public RelayCommand PreviousReuploadCommand { get; private set; } = null!;
+    public RelayCommand MarkReuploadedCommand { get; private set; } = null!;
+    public RelayCommand CopyReuploadNameCommand { get; private set; } = null!;
+    public RelayCommand OpenReuploadImageCommand { get; private set; } = null!;
+    public RelayCommand OpenAvatarBackupFolderCommand { get; private set; } = null!;
+    public RelayCommand RefreshDataHealthCommand { get; private set; } = null!;
+
+    private async Task BackupFriendsAsync()
+    {
+        var dialog = new SaveFileDialog
+        {
+            Title = "Back up your friends",
+            Filter = "JSON (*.json)|*.json",
+            FileName = $"KawaiiVrc-friends-{DateTime.Now:yyyy-MM-dd}.json",
+            InitialDirectory = UserDataPaths.Directory
+        };
+        if (dialog.ShowDialog() != true)
+        {
+            return;
+        }
+
+        try
+        {
+            var rows = Friends.Select(friend => new
+            {
+                id = friend.Id,
+                displayName = friend.DisplayName,
+                trust = friend.TrustLabel,
+                status = friend.User.Status,
+                statusDescription = friend.User.StatusDescription,
+                location = friend.Location,
+                worldName = friend.WorldName,
+                avatarUrl = friend.AvatarUrl,
+                favorite = friend.IsFavorite
+            }).ToList();
+
+            var json = System.Text.Json.JsonSerializer.Serialize(
+                new { exportedAt = DateTimeOffset.Now, account = CurrentUser?.DisplayName, friends = rows },
+                new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+            await File.WriteAllTextAsync(dialog.FileName, json).ConfigureAwait(true);
+            BackupStatusText = $"Backed up {rows.Count:N0} friend(s) to {Path.GetFileName(dialog.FileName)}.";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            BackupStatusText = "Friend backup failed: " + ex.Message;
+        }
+    }
+
+    private async Task BackupAvatarsAsync()
+    {
+        var dialog = new SaveFileDialog
+        {
+            Title = "Back up your avatar lists",
+            Filter = "JSON (*.json)|*.json",
+            FileName = $"KawaiiVrc-avatars-{DateTime.Now:yyyy-MM-dd}.json",
+            InitialDirectory = UserDataPaths.Directory
+        };
+        if (dialog.ShowDialog() != true)
+        {
+            return;
+        }
+
+        try
+        {
+            var avatarViewModel = AvatarViewModel;
+            var uploaded = avatarViewModel?.LoadedLibrary ?? Array.Empty<Avatar>();
+            var favorites = avatarViewModel?.LoadedFavorites ?? Array.Empty<Avatar>();
+
+            static object Shape(Avatar avatar) => new
+            {
+                id = avatar.Id,
+                name = avatar.DisplayName,
+                author = avatar.AuthorName,
+                authorId = avatar.AuthorId,
+                releaseStatus = avatar.ReleaseStatus,
+                imageUrl = avatar.DisplayImageUrl,
+                thumbnailUrl = avatar.ThumbnailImageUrl
+            };
+
+            var json = System.Text.Json.JsonSerializer.Serialize(
+                new
+                {
+                    exportedAt = DateTimeOffset.Now,
+                    account = CurrentUser?.DisplayName,
+                    uploaded = uploaded.Select(Shape).ToList(),
+                    favourites = favorites.Select(Shape).ToList()
+                },
+                new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+
+            await File.WriteAllTextAsync(dialog.FileName, json).ConfigureAwait(true);
+            BackupStatusText = $"Backed up {uploaded.Count:N0} uploaded and {favorites.Count:N0} favourite avatar(s) to {Path.GetFileName(dialog.FileName)}.";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            BackupStatusText = "Avatar backup failed: " + ex.Message;
+        }
+    }
+
+    private async Task BackupUploadedAvatarsAsync()
+    {
+        if (CurrentUser is null)
+        {
+            BackupStatusText = "Sign in first: uploaded avatars belong to an account.";
+            return;
+        }
+
+        try
+        {
+            var avatars = AvatarViewModel?.LoadedLibrary ?? Array.Empty<Avatar>();
+            if (avatars.Count == 0)
+            {
+                BackupStatusText = "Reading your uploaded avatars…";
+                avatars = await _api.GetOwnAvatarsAsync().ConfigureAwait(true);
+            }
+
+            if (avatars.Count == 0)
+            {
+                BackupStatusText = "VRChat did not return any uploaded avatars to save.";
+                return;
+            }
+
+            var accountId = CurrentUser.Id;
+            BackupStatusText = $"Saving the name and picture of {avatars.Count:N0} uploaded avatar(s)…";
+            var backup = await Task.Run(() => AvatarBackupService.SaveAsync(
+                    accountId, avatars, progress: null, CancellationToken.None))
+                .ConfigureAwait(true);
+
+            _reuploadBackup = backup;
+            RefreshReuploadItems();
+            BackupStatusText = $"Saved {backup.Avatars.Count:N0} uploaded avatar(s) and their pictures to {AvatarBackupService.FolderFor(accountId)}.";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or HttpRequestException or InvalidOperationException)
+        {
+            BackupStatusText = "Uploaded avatar backup failed: " + ex.Message;
+        }
+    }
+
+    private void OpenReuploadHelper()
+    {
+        RefreshReuploadAccounts();
+        var accountId = CurrentUser?.Id ?? string.Empty;
+        _reuploadBackup = string.IsNullOrWhiteSpace(accountId) ? null : AvatarBackupService.Load(accountId);
+        RefreshReuploadItems();
+        IsReuploadOpen = true;
+    }
+
+    private void RefreshReuploadAccounts()
+    {
+        ReuploadAccounts.Clear();
+        var accounts = MultiAccountViewModel?.Accounts;
+        if (accounts is not null)
+        {
+            foreach (var account in accounts)
+            {
+                ReuploadAccounts.Add(new ReuploadAccountOption(account.Id, account.DisplayName));
+            }
+        }
+
+        if (ReuploadAccounts.Count == 0 && CurrentUser is not null)
+        {
+            ReuploadAccounts.Add(new ReuploadAccountOption(CurrentUser.Id, CurrentUser.DisplayName));
+        }
+
+        ReuploadTarget = ReuploadAccounts.FirstOrDefault(account =>
+                                string.Equals(account.AccountId, CurrentUser?.Id, StringComparison.Ordinal))
+                            ?? ReuploadAccounts.FirstOrDefault();
+    }
+
+    private void RefreshReuploadItems()
+    {
+        ReuploadItems.Clear();
+        if (_reuploadBackup is not null)
+        {
+            foreach (var entry in _reuploadBackup.Avatars.OrderBy(item => item.Reuploaded).ThenBy(item => item.Name))
+            {
+                ReuploadItems.Add(new UploadedAvatarItem(entry));
+            }
+        }
+
+        ReuploadIndex = 0;
+        OnPropertyChanged(nameof(HasReuploadItems));
+        OnPropertyChanged(nameof(ReuploadSummaryText));
+        OnPropertyChanged(nameof(CurrentReupload));
+        OnPropertyChanged(nameof(ReuploadPositionText));
+        OnPropertyChanged(nameof(HasNextReupload));
+        OnPropertyChanged(nameof(HasPreviousReupload));
+    }
+
+    private void NextReupload()
+    {
+        if (HasNextReupload)
+        {
+            ReuploadIndex++;
+        }
+    }
+
+    private void PreviousReupload()
+    {
+        if (HasPreviousReupload)
+        {
+            ReuploadIndex--;
+        }
+    }
+
+    private void MarkReuploaded()
+    {
+        var item = CurrentReupload;
+        if (item is null || _reuploadBackup is null)
+        {
+            return;
+        }
+
+        item.IsReuploaded = !item.IsReuploaded;
+        AvatarBackupService.SetReuploaded(_reuploadBackup, item.Id, item.IsReuploaded);
+        OnPropertyChanged(nameof(ReuploadSummaryText));
+    }
+
+    private void CopyReuploadName()
+    {
+        var item = CurrentReupload;
+        if (item is null)
+        {
+            return;
+        }
+
+        try
+        {
+            Clipboard.SetText(item.Title);
+            BackupStatusText = $"Copied \"{item.Title}\".";
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.ExternalException)
+        {
+            Debug.WriteLine($"clipboard: {ex.Message}");
+        }
+    }
+
+    private void OpenReuploadImage()
+    {
+        var path = CurrentReupload?.ImagePath;
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        {
+            BackupStatusText = "That avatar's picture was not saved; run the uploaded backup again.";
+            return;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+        }
+        catch (Exception ex) when (ex is IOException or System.ComponentModel.Win32Exception)
+        {
+            BackupStatusText = "Could not open the picture: " + ex.Message;
+        }
+    }
+
+    // ------------------------------------------------------------ data health
+
+    /// <summary>The local stores, newest first, so "which one is current" is answerable.</summary>
+    public ObservableCollection<DataFileRow> DataFiles { get; } = new();
+
+    private string _dataHealthText = string.Empty;
+
+    public string DataHealthText
+    {
+        get => _dataHealthText;
+        private set => SetProperty(ref _dataHealthText, value);
+    }
+
+    /// <summary>
+    /// Reads file dates and sizes only - no SQLite open, no request - and names the store
+    /// written most recently. The instance-history database is called out separately
+    /// because it is the one a reader usually wants to check after a restore.
+    /// </summary>
+    private void RefreshDataHealth()
+    {
+        var folder = UserDataPaths.Directory;
+        var known = new (string Label, string File)[ ]
+        {
+            ("Settings", "settings.json"),
+            ("Activity feed", "activity.json"),
+            ("Friend avatars", "friend-avatars.json"),
+            ("Instance history database", "instance-history.db"),
+            ("Friend notes", "friend-notes.json")
+        };
+
+        var rows = new List<DataFileRow>();
+        foreach (var (label, file) in known)
+        {
+            var path = Path.Combine(folder, file);
+            try
+            {
+                if (!File.Exists(path))
+                {
+                    rows.Add(new DataFileRow(label, file, null, null));
+                    continue;
+                }
+
+                var info = new FileInfo(path);
+                rows.Add(new DataFileRow(label, file, info.Length, info.LastWriteTime));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                rows.Add(new DataFileRow(label, file, null, null));
+            }
+        }
+
+        var newest = rows
+            .Where(row => row.LastWrite is not null)
+            .OrderByDescending(row => row.LastWrite!.Value)
+            .FirstOrDefault();
+
+        DataFiles.Clear();
+        foreach (var row in rows.OrderByDescending(row => row.LastWrite ?? DateTime.MinValue))
+        {
+            row.IsNewest = ReferenceEquals(row, newest);
+            DataFiles.Add(row);
+        }
+
+        var database = rows.FirstOrDefault(row => row.FileName == "instance-history.db");
+        var databaseText = database?.Exists == true
+            ? $"Instance history database: {database.SizeText}, last written {database.UpdatedText}."
+            : "Instance history database: not created yet.";
+
+        DataHealthText = newest is null
+            ? databaseText + " Nothing in the data folder has been written yet."
+            : $"Newest store: {newest.Label} · {newest.UpdatedText}. {databaseText}";
+    }
+
+    private void OpenAvatarBackupFolder()
+    {
+        var accountId = CurrentUser?.Id;
+        var folder = string.IsNullOrWhiteSpace(accountId)
+            ? AvatarBackupService.RootFolder
+            : AvatarBackupService.FolderFor(accountId);
+        try
+        {
+            Directory.CreateDirectory(folder);
+            Process.Start(new ProcessStartInfo(folder) { UseShellExecute = true });
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            BackupStatusText = "Could not open the folder: " + ex.Message;
+        }
+    }
+
     // ------------------------------------------------------------- helper
 
     /// <summary>
@@ -1859,4 +2398,103 @@ public sealed partial class MainViewModel
         _webhook.Dispose();
         _integrationApi.Dispose();
     }
+}
+
+/// <summary>One saved uploaded avatar in the re-upload checklist.</summary>
+public sealed class UploadedAvatarItem : ViewModelBase
+{
+    private bool _isReuploaded;
+
+    public UploadedAvatarItem(UploadedAvatarSnapshot snapshot)
+    {
+        Id = snapshot.Id;
+        Title = snapshot.Title;
+        Subtitle = snapshot.Subtitle;
+        ImagePath = snapshot.ImageFile;
+        Status = snapshot.ReleaseStatus;
+        _isReuploaded = snapshot.Reuploaded;
+    }
+
+    public string Id { get; }
+
+    public string Title { get; }
+
+    public string Subtitle { get; }
+
+    public string ImagePath { get; }
+
+    public string Status { get; }
+
+    public bool HasImage => !string.IsNullOrWhiteSpace(ImagePath);
+
+    public bool IsReuploaded
+    {
+        get => _isReuploaded;
+        set
+        {
+            if (SetProperty(ref _isReuploaded, value))
+            {
+                OnPropertyChanged(nameof(StateText));
+            }
+        }
+    }
+
+    public string StateText => IsReuploaded ? "Re-uploaded" : "Not re-uploaded yet";
+}
+
+/// <summary>An account the re-upload checklist can be aimed at.</summary>
+public sealed record ReuploadAccountOption(string AccountId, string DisplayName)
+{
+    public string Label => DisplayName;
+}
+
+/// <summary>One local store on the Data page: does it exist, how big, and when was it last written.</summary>
+public sealed class DataFileRow : ViewModelBase
+{
+    public DataFileRow(string label, string fileName, long? bytes, DateTime? lastWrite)
+    {
+        Label = label;
+        FileName = fileName;
+        Bytes = bytes;
+        LastWrite = lastWrite;
+    }
+
+    public string Label { get; }
+
+    public string FileName { get; }
+
+    public long? Bytes { get; }
+
+    public DateTime? LastWrite { get; }
+
+    public bool Exists => Bytes is not null;
+
+    public string SizeText => Bytes is null
+        ? "not created"
+        : Bytes.Value >= 1024 * 1024
+            ? $"{Bytes.Value / (1024.0 * 1024.0):0.0} MB"
+            : $"{Math.Max(1, Bytes.Value / 1024)} KB";
+
+    public string UpdatedText => LastWrite is null
+        ? "—"
+        : LastWrite.Value.Date == DateTime.Today
+            ? $"today {LastWrite.Value:HH:mm}"
+            : $"{LastWrite.Value:yyyy-MM-dd HH:mm}";
+
+    private bool _isNewest;
+
+    /// <summary>The store written most recently; the answer to "which one is current".</summary>
+    public bool IsNewest
+    {
+        get => _isNewest;
+        set
+        {
+            if (SetProperty(ref _isNewest, value))
+            {
+                OnPropertyChanged(nameof(NewestBadge));
+            }
+        }
+    }
+
+    public string NewestBadge => IsNewest ? "NEWEST" : string.Empty;
 }

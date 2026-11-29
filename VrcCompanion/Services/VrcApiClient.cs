@@ -1744,7 +1744,21 @@ public sealed class VrcApiClient : IDisposable
             var path = $"avatars?user=me&releaseStatus=all&n={pageSize}" +
                        $"&offset={page * pageSize}&sort=updated&order=descending";
 
-            var body = await SendApiAsync(HttpMethod.Get, path, null, cancellationToken);
+            string body;
+            try
+            {
+                body = await SendApiAsync(HttpMethod.Get, path, null, cancellationToken);
+            }
+            catch (VrcApiException ex) when (ex.StatusCode == 429 && avatars.Count > 0)
+            {
+                // VRChat throttled a later page. The pages already read are a complete,
+                // usable library, so keep them and let the viewer say what is missing
+                // rather than emptying the tab with a rate-limit error.
+                Debug.WriteLine($"own avatar library throttled after {avatars.Count}: {ex.Message}");
+                _ownAvatars = avatars;
+                return avatars;
+            }
+
             var items = Deserialize<List<Avatar>>(body) ?? new List<Avatar>();
 
             var added = 0;
@@ -1772,6 +1786,13 @@ public sealed class VrcApiClient : IDisposable
 
     private IReadOnlyList<Avatar>? _ownAvatars;
     private readonly SemaphoreSlim _ownAvatarsGate = new(1, 1);
+
+    /// <summary>The own library already read this session, for a reload that is throttled.</summary>
+    public bool TryGetCachedOwnAvatars(out IReadOnlyList<Avatar> avatars)
+    {
+        avatars = _ownAvatars ?? Array.Empty<Avatar>();
+        return avatars.Count > 0;
+    }
 
     /// <summary>
     /// Every avatar the signed-in account owns, private ones included. VRChat only returns

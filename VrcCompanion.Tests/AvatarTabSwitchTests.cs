@@ -386,12 +386,15 @@ public class AvatarTabSwitchTests
             window.Show();
             Select(shell, window, "favorites");
 
-            Assert.Equal(120, viewModel.FavoriteAvatars.Count);
+            // A favourite slot is paged (24 rows), so the grid holds one page and
+            // still virtualizes the cards outside the viewport within it.
+            Assert.Equal(24, viewModel.FavoriteAvatars.Count);
+            Assert.Equal(5, viewModel.FavoritePageCount);
             var panel = FindDescendant<VirtualizingWrapPanel>(window);
             Assert.NotNull(panel);
             Assert.True(
-                panel!.Children.Count > 0 && panel.Children.Count < 120,
-                $"the favourites grid kept {panel.Children.Count} of 120 cards resident");
+                panel!.Children.Count > 0 && panel.Children.Count < 24,
+                $"the favourites grid kept {panel.Children.Count} of 24 cards resident");
 
             window.Close();
         });

@@ -426,6 +426,21 @@ public sealed class CompanionSettings
     [JsonPropertyName("pinnedWorldIds")]
     public List<string> PinnedWorldIds { get; set; } = new();
 
+    // --- Sidebar window position ---
+
+    /// <summary>The sidebar's last screen position and size, so it reopens where it was left.</summary>
+    [JsonPropertyName("compactWindowLeft")]
+    public double? CompactWindowLeft { get; set; }
+
+    [JsonPropertyName("compactWindowTop")]
+    public double? CompactWindowTop { get; set; }
+
+    [JsonPropertyName("compactWindowWidth")]
+    public double? CompactWindowWidth { get; set; }
+
+    [JsonPropertyName("compactWindowHeight")]
+    public double? CompactWindowHeight { get; set; }
+
     // --- Local integration API ---
 
     [JsonPropertyName("integrationApiEnabled")]

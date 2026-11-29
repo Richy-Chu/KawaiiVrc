@@ -1,5 +1,6 @@
 using System;
 using System.Windows;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 
 namespace VrcCompanion.Controls;
@@ -9,6 +10,11 @@ namespace VrcCompanion.Controls;
 /// the three actions a reader needs without the full window. It shares the
 /// shell's view model, so signing out, locking and panic behave exactly as
 /// they do in the main window.
+///
+/// The window has no chrome, so it carries its own drag bar and resize grip,
+/// and it remembers where it was left. Opening a profile from a row no longer
+/// takes the sidebar away: the main window shows over it and the sidebar stays
+/// exactly where it was.
 /// </summary>
 public partial class CompactWindow : Window
 {
@@ -17,7 +23,7 @@ public partial class CompactWindow : Window
     public CompactWindow()
     {
         InitializeComponent();
-        MainWindowViewModelTypeCheck();
+        Loaded += (_, _) => RestoreWindowBounds();
     }
 
     public CompactWindow(object viewModel, Action? closed = null)
@@ -27,11 +33,19 @@ public partial class CompactWindow : Window
         _closed = closed;
     }
 
-    private static void MainWindowViewModelTypeCheck()
+    private void RestoreWindowBounds()
     {
-        // The DataContext is the shell; nothing else is needed at construction.
+        if (DataContext is ViewModels.MainViewModel shell)
+        {
+            shell.RestoreCompactBounds(this);
+        }
     }
 
+    /// <summary>
+    /// Moves the window by the header. The header grid is hit-testable across its
+    /// whole width, so the empty space between the title and the buttons drags
+    /// too; double-clicking still opens the main window.
+    /// </summary>
     private void OnHeaderDrag(object sender, MouseButtonEventArgs e)
     {
         if (e.ClickCount == 2)
@@ -53,6 +67,12 @@ public partial class CompactWindow : Window
         }
     }
 
+    private void OnResizeGrip(object sender, DragDeltaEventArgs e)
+    {
+        Width = Math.Max(MinWidth, ActualWidth + e.HorizontalChange);
+        Height = Math.Max(MinHeight, ActualHeight + e.VerticalChange);
+    }
+
     private void OnCloseClick(object sender, RoutedEventArgs e)
     {
         Close();
@@ -60,6 +80,11 @@ public partial class CompactWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        if (DataContext is ViewModels.MainViewModel shell)
+        {
+            shell.SaveCompactBounds(this);
+        }
+
         _closed?.Invoke();
         base.OnClosed(e);
     }
