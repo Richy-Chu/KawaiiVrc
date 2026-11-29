@@ -12,7 +12,7 @@ newer SDK may be the local default: to check SDK 8 compatibility, write a `globa
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.183**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.185**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -129,6 +129,41 @@ file inline and never freed it.
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
 
+### What 1.0.185 changed
+
+- **Run.Text binds two ways and crashed the window.** `SocialViewModel.SessionWhenText`,
+  `SessionDurationText` and `SessionIndexText` are get-only, and `Run.Text` defaults to
+  `TwoWay`, so loading `MainWindow` threw `XamlParseException` ("cannot work on the
+  read-only property 'SessionWhenText'") and the app would not open at all. All three say
+  `Mode=OneWay` now, and `BindingSafetyTests.EveryRunTextBindingIsOneWay` reads the XAML
+  and refuses any `<Run Text="{Binding …}">` without it. **Leave that test in place:** the
+  same slip is invisible to the compiler and fatal at runtime.
+- **An avatar's 3D bundle can now be published, from this app, on any signed-in account.**
+  The two uploader folders the reader pointed at (VRC Avatar Uploader 1.4.0 and Kawaii
+  Studio) both do the same thing: they take a `.vrca`, put it through VRChat's file API and
+  create the avatar record. That path is implemented now: `POST file`, `POST file/{id}`
+  with the file's MD5 and a **BLAKE2b-256 signature**, the file and signature uploaded as
+  `simple` or multipart parts (`PUT file/{id}/{version}/{fileType}/start?partNumber=N` → S3
+  → `/finish` with the ETags), `GET file/{id}` for the finished URL, the thumbnail uploaded
+  the same way, then `POST avatars` with `assetUrl`, `imageUrl`, `platform:
+  standalonewindows`, `unityVersion` and `releaseStatus`. `Services/Blake2b.cs` is RFC 7693
+  (tested against the published 256- and 512-bit vectors); `Services/VrcFileUpload.cs` holds
+  the pure shapes (mime types, part plan, version/finish/avatar payloads, the ranged slice a
+  multipart upload sends). `VrcApiClient.UploadAvatarBundleAsync` runs the flow and waits for
+  VRChat to finish processing instead of failing a queued upload.
+- **The re-upload helper has the bundle half.** Choose the `.vrca` a Unity project built, and
+  **Upload as a new avatar** publishes it on the signed-in account with the saved name and
+  picture (private unless "List as public" is ticked), with progress, cancel, and the new
+  avatar id offered as a picture-restore target. Restoring onto another account is switching
+  accounts and uploading; nothing else is needed.
+- **Favourites restore across accounts.** A favourite is only an id on the account, so
+  **Restore favourite avatars** reads a `KawaiiVrc-avatars-*.json` backup, compares it with the
+  account's current favourites and adds the missing ones, skipping avatars VRChat answers
+  404/403 for. Avatars themselves come from VRChat.
+- **Tests: 1269.** `AvatarBundleUploadTests` (BLAKE2b vectors, stream/hash agreement at every
+  block boundary, part plans, the payload shapes, a slice that cannot read past its part, a
+  missing or empty bundle refused before any request) and `BindingSafetyTests`.
+
 ### What 1.0.184 changed
 
 
@@ -172,7 +207,7 @@ file inline and never freed it.
   part) falls back to the single stream the updater used before, so Velopack's own checksum still
   sees a correct package. `GithubSource` is constructed with it.
 
-- **Tests: 1240.** `PanicTests` (a refused offline status falls back to busy and never escapes),
+- **Tests: 1240 at the time.** `PanicTests` (a refused offline status falls back to busy and never escapes),
   `ASessionNamesEveryoneWhoWasInTheInstance` (participants, with the reader marked), and
   `ParallelDownloadTests` (a ranged asset is joined byte for byte; a server without ranges still gets
   one correct file).

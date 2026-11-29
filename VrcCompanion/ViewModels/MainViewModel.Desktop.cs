@@ -184,6 +184,7 @@ public sealed partial class MainViewModel
         PinWorldCommand = Track(new RelayCommand(PinWorldFromInput, () => !string.IsNullOrWhiteSpace(PinWorldInput)));
         BackupFriendsCommand = Track(new AsyncRelayCommand(BackupFriendsAsync, () => !IsBusy));
         BackupAvatarsCommand = Track(new AsyncRelayCommand(BackupAvatarsAsync, () => !IsBusy));
+        RestoreFavoritesCommand = Track(new AsyncRelayCommand(RestoreFavoritesAsync, () => !IsBusy));
         BackupUploadedAvatarsCommand = Track(new AsyncRelayCommand(BackupUploadedAvatarsAsync, () => !IsBusy));
         OpenReuploadHelperCommand = Track(new RelayCommand(OpenReuploadHelper));
         CloseReuploadCommand = Track(new RelayCommand(() => IsReuploadOpen = false));
@@ -191,6 +192,9 @@ public sealed partial class MainViewModel
         PreviousReuploadCommand = Track(new RelayCommand(PreviousReupload, () => HasPreviousReupload));
         LoadReuploadTargetsCommand = Track(new AsyncRelayCommand(LoadReuploadTargetsAsync, () => !IsReuploadUploading));
         ApplyAvatarUploadCommand = Track(new AsyncRelayCommand(RestoreAvatarAsync, () => CanApplyAvatarUpload));
+        ChooseReuploadBundleCommand = Track(new RelayCommand(ChooseReuploadBundle));
+        UploadBundleAsAvatarCommand = Track(new AsyncRelayCommand(UploadBundleAsAvatarAsync, () => CanUploadBundle));
+        CancelBundleUploadCommand = Track(new RelayCommand(CancelBundleUpload, () => IsBundleUploading));
         MarkReuploadedCommand = Track(new RelayCommand(MarkReuploaded, () => CurrentReupload is not null));
         CopyReuploadNameCommand = Track(new RelayCommand(CopyReuploadName, () => CurrentReupload is not null));
         OpenReuploadImageCommand = Track(new RelayCommand(OpenReuploadImage, () => !string.IsNullOrWhiteSpace(CurrentReupload?.ImagePath)));
@@ -2101,7 +2105,7 @@ public sealed partial class MainViewModel
     /// popup is a checklist, not an automatic upload: it keeps the name and PNG for one
     /// avatar at a time and remembers which ones were put back on which account.
     /// </summary>
-    public string ReuploadNote => "VRChat only accepts the 3D avatar itself from its Unity SDK. What the web API can put back is the picture and the name: choose one of your uploaded avatars and the saved PNG is uploaded to it, exactly like VRCX's avatar-image upload. For a brand-new avatar id, still publish the bundle from Unity once - this restores what you saved.";
+    public string ReuploadNote => "Two ways back: the saved picture and name can be written onto an avatar this account already owns, and a .vrca bundle can be published as a brand-new avatar on whatever account is signed in - the same upload path the standalone uploaders use. Switching accounts and uploading the bundle is how an avatar is restored to any account.";
 
     /// <summary>The account's own avatars, as targets for a restored picture/name.</summary>
     public ObservableCollection<ReuploadTargetAvatar> ReuploadTargetAvatars { get; } = new();
@@ -2284,6 +2288,208 @@ public sealed partial class MainViewModel
         }
     }
 
+    // ------------------------------------------- restoring the avatar itself
+    // The picture is only half of an avatar. VRChat's web API also accepts a bundle:
+    // a file record, a BLAKE2b-256 signed version, its parts, then an avatar record.
+    // That is how the community uploaders put an avatar on any account, and it is
+    // what this does with the .vrca the reader picks.
+    private string _reuploadBundlePath = string.Empty;
+    private bool _reuploadBundlePublic;
+    private bool _isBundleUploading;
+    private string _reuploadBundleStatus = string.Empty;
+    private CancellationTokenSource? _bundleUpload;
+
+    public string ReuploadBundlePath
+    {
+        get => _reuploadBundlePath;
+        private set
+        {
+            if (SetProperty(ref _reuploadBundlePath, value))
+            {
+                OnPropertyChanged(nameof(HasReuploadBundle));
+                OnPropertyChanged(nameof(ReuploadBundleText));
+                OnPropertyChanged(nameof(CanUploadBundle));
+                UploadBundleAsAvatarCommand.RaiseCanExecuteChanged();
+            }
+        }
+    }
+
+    public bool HasReuploadBundle =>
+        !string.IsNullOrWhiteSpace(_reuploadBundlePath) && File.Exists(_reuploadBundlePath);
+
+    public string ReuploadBundleText
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(_reuploadBundlePath))
+            {
+                return "No bundle chosen yet.";
+            }
+
+            if (!File.Exists(_reuploadBundlePath))
+            {
+                return "That bundle file is gone; choose it again.";
+            }
+
+            var info = new FileInfo(_reuploadBundlePath);
+            return $"{Path.GetFileName(_reuploadBundlePath)} · {info.Length / (1024d * 1024d):N1} MB";
+        }
+    }
+
+    /// <summary>Private by default: a new avatar does not have to be listed to be worn.</summary>
+    public bool ReuploadBundlePublic
+    {
+        get => _reuploadBundlePublic;
+        set => SetProperty(ref _reuploadBundlePublic, value);
+    }
+
+    public bool IsBundleUploading
+    {
+        get => _isBundleUploading;
+        private set
+        {
+            if (SetProperty(ref _isBundleUploading, value))
+            {
+                OnPropertyChanged(nameof(CanUploadBundle));
+                UploadBundleAsAvatarCommand.RaiseCanExecuteChanged();
+                CancelBundleUploadCommand.RaiseCanExecuteChanged();
+            }
+        }
+    }
+
+    public string ReuploadBundleStatus
+    {
+        get => _reuploadBundleStatus;
+        private set => SetProperty(ref _reuploadBundleStatus, value);
+    }
+
+    public bool CanUploadBundle =>
+        !IsBundleUploading &&
+        ReuploadAccountMatches &&
+        HasReuploadBundle &&
+        CurrentReupload is { HasImage: true };
+
+    private void ChooseReuploadBundle()
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "Choose the avatar bundle",
+            Filter = "VRChat avatar bundle (*.vrca)|*.vrca|All files (*.*)|*.*",
+            CheckFileExists = true
+        };
+
+        var folder = string.IsNullOrWhiteSpace(CurrentReupload?.ImagePath)
+            ? null
+            : Path.GetDirectoryName(CurrentReupload!.ImagePath);
+        if (!string.IsNullOrWhiteSpace(folder) && Directory.Exists(folder))
+        {
+            dialog.InitialDirectory = folder;
+        }
+
+        if (dialog.ShowDialog() != true)
+        {
+            return;
+        }
+
+        ReuploadBundlePath = dialog.FileName;
+        ReuploadBundleStatus = ReuploadAccountMatches
+            ? "Ready. The bundle is uploaded to the signed-in account and becomes a new avatar."
+            : $"Switch to {ReuploadTarget?.DisplayName} before uploading: the avatar is created on the signed-in account.";
+    }
+
+    private void CancelBundleUpload()
+    {
+        _bundleUpload?.Cancel();
+        ReuploadBundleStatus = "Cancelling…";
+    }
+
+    /// <summary>
+    /// Uploads the chosen .vrca as a brand-new avatar on this account: file record,
+    /// signed version, parts, then the avatar record with the saved name and picture.
+    /// </summary>
+    private async Task UploadBundleAsAvatarAsync()
+    {
+        var item = CurrentReupload;
+        if (item is null || !HasReuploadBundle)
+        {
+            return;
+        }
+
+        if (!ReuploadAccountMatches)
+        {
+            ReuploadBundleStatus = $"Switch to {ReuploadTarget?.DisplayName} first: the avatar is created on the signed-in account.";
+            return;
+        }
+
+        if (!item.HasImage || !File.Exists(item.ImagePath))
+        {
+            ReuploadBundleStatus = "A new avatar needs a picture, and this saved one has none. Back up again to download it.";
+            return;
+        }
+
+        var name = string.IsNullOrWhiteSpace(item.Title) ? "Restored avatar" : item.Title;
+        var bundle = ReuploadBundlePath;
+
+        IsBundleUploading = true;
+        _bundleUpload = new CancellationTokenSource();
+        ReuploadBundleStatus = "Preparing the bundle…";
+        var progress = new Progress<string>(text => ReuploadBundleStatus = text);
+        try
+        {
+            var result = await _api.UploadAvatarBundleAsync(
+                bundle,
+                item.ImagePath,
+                name,
+                ReuploadBundlePublic ? "public" : "private",
+                progress,
+                _bundleUpload.Token);
+
+            item.IsReuploaded = true;
+            if (_reuploadBackup is not null)
+            {
+                AvatarBackupService.SetReuploaded(_reuploadBackup, item.Id, true);
+            }
+
+            if (!string.IsNullOrWhiteSpace(result.AvatarId))
+            {
+                var target = new ReuploadTargetAvatar(result.AvatarId, name, item.ImagePath);
+                ReuploadTargetAvatars.Insert(0, target);
+                ReuploadTargetAvatar = target;
+                ReuploadBundleStatus = $"Uploaded \"{name}\" as a new avatar: {result.AvatarId}";
+            }
+            else
+            {
+                ReuploadBundleStatus = $"Uploaded \"{name}\". Reload your avatars to see the new one.";
+            }
+
+            OnPropertyChanged(nameof(ReuploadSummaryText));
+        }
+        catch (OperationCanceledException)
+        {
+            ReuploadBundleStatus = "Upload cancelled. Nothing was added to the account.";
+        }
+        catch (VrcApiException ex)
+        {
+            ReuploadBundleStatus = ex.StatusCode switch
+            {
+                401 => "The session expired. Sign in again as the account that should get this avatar.",
+                403 => "VRChat says this account may not create an avatar. Your account may not be old enough yet.",
+                429 => "VRChat is throttling uploads. Wait a minute and try again.",
+                _ => $"Upload failed ({ex.StatusCode}): {ex.Message}"
+            };
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidOperationException or FileNotFoundException)
+        {
+            ReuploadBundleStatus = "Upload failed: " + ex.Message;
+        }
+        finally
+        {
+            _bundleUpload?.Dispose();
+            _bundleUpload = null;
+            IsBundleUploading = false;
+        }
+    }
+
     public ReuploadAccountOption? ReuploadTarget
     {
         get => _reuploadTarget;
@@ -2313,6 +2519,7 @@ public sealed partial class MainViewModel
 
     public AsyncRelayCommand BackupFriendsCommand { get; private set; } = null!;
     public AsyncRelayCommand BackupAvatarsCommand { get; private set; } = null!;
+    public AsyncRelayCommand RestoreFavoritesCommand { get; private set; } = null!;
     public AsyncRelayCommand BackupUploadedAvatarsCommand { get; private set; } = null!;
 
     public RelayCommand OpenReuploadHelperCommand { get; private set; } = null!;
@@ -2322,6 +2529,9 @@ public sealed partial class MainViewModel
     public RelayCommand MarkReuploadedCommand { get; private set; } = null!;
     public AsyncRelayCommand LoadReuploadTargetsCommand { get; private set; } = null!;
     public AsyncRelayCommand ApplyAvatarUploadCommand { get; private set; } = null!;
+    public RelayCommand ChooseReuploadBundleCommand { get; private set; } = null!;
+    public AsyncRelayCommand UploadBundleAsAvatarCommand { get; private set; } = null!;
+    public RelayCommand CancelBundleUploadCommand { get; private set; } = null!;
     public RelayCommand CopyReuploadNameCommand { get; private set; } = null!;
     public RelayCommand OpenReuploadImageCommand { get; private set; } = null!;
     public RelayCommand OpenAvatarBackupFolderCommand { get; private set; } = null!;
@@ -2415,6 +2625,106 @@ public sealed partial class MainViewModel
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             BackupStatusText = "Avatar backup failed: " + ex.Message;
+        }
+    }
+
+    /// <summary>
+    /// Puts the avatars a backup list holds back into this account's favourites. A
+    /// favourite is only an id kept on the account, so this is the one part of a
+    /// backup that moves to another account without any file: VRChat supplies the
+    /// avatars themselves.
+    /// </summary>
+    private async Task RestoreFavoritesAsync()
+    {
+        if (CurrentUser is null)
+        {
+            BackupStatusText = "Sign in first: favourites belong to an account.";
+            return;
+        }
+
+        var dialog = new OpenFileDialog
+        {
+            Title = "Restore favourite avatars",
+            Filter = "JSON (*.json)|*.json",
+            CheckFileExists = true,
+            InitialDirectory = UserDataPaths.Directory
+        };
+        if (dialog.ShowDialog() != true)
+        {
+            return;
+        }
+
+        List<string> ids;
+        try
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(
+                await File.ReadAllTextAsync(dialog.FileName).ConfigureAwait(true));
+            var root = document.RootElement;
+            ids = new List<string>();
+            if (root.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                (root.TryGetProperty("favourites", out var array) || root.TryGetProperty("favorites", out array)) &&
+                array.ValueKind == System.Text.Json.JsonValueKind.Array)
+            {
+                foreach (var item in array.EnumerateArray())
+                {
+                    if (item.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                        item.TryGetProperty("id", out var id) &&
+                        !string.IsNullOrWhiteSpace(id.GetString()))
+                    {
+                        ids.Add(id.GetString()!);
+                    }
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException or UnauthorizedAccessException)
+        {
+            BackupStatusText = "That file is not a KawaiiVrc avatar backup: " + ex.Message;
+            return;
+        }
+
+        ids = ids.Distinct(StringComparer.Ordinal).ToList();
+        if (ids.Count == 0)
+        {
+            BackupStatusText = "That backup has no favourite avatars in it.";
+            return;
+        }
+
+        try
+        {
+            var current = await _api.GetAvatarFavoritesAsync().ConfigureAwait(true);
+            var have = current
+                .Select(favorite => favorite.FavoriteId)
+                .Where(id => !string.IsNullOrWhiteSpace(id))
+                .ToHashSet(StringComparer.Ordinal);
+            var missing = ids.Where(id => !have.Contains(id)).ToList();
+
+            if (missing.Count == 0)
+            {
+                BackupStatusText = $"All {ids.Count:N0} favourite avatar(s) are already on this account.";
+                return;
+            }
+
+            var added = 0;
+            foreach (var id in missing)
+            {
+                try
+                {
+                    await _api.AddAvatarFavoriteAsync(id).ConfigureAwait(true);
+                    added++;
+                }
+                catch (VrcApiException ex) when (ex.StatusCode is 400 or 403 or 404)
+                {
+                    // Gone or no longer favouritable: keep going with the rest.
+                }
+
+                BackupStatusText = $"Restoring favourites: {added:N0} of {missing.Count:N0}…";
+            }
+
+            BackupStatusText = $"Added {added:N0} of {missing.Count:N0} favourite avatar(s) to {CurrentUser.DisplayName}.";
+        }
+        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or TaskCanceledException or IOException)
+        {
+            BackupStatusText = "Favourite restore failed: " + ex.Message;
         }
     }
 

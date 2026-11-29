@@ -1,0 +1,232 @@
+using System.IO;
+
+namespace VrcCompanion.Services;
+
+/// <summary>One part of a file version in VRChat's multipart upload.</summary>
+public readonly record struct VrcFilePart(int Number, long Offset, long Length);
+
+/// <summary>
+/// The shapes VRChat's file API expects. Everything here is pure so the protocol
+/// can be checked without a network: an avatar bundle is published by creating a
+/// file, creating a signed version of it, uploading the file and its signature as
+/// parts, finishing the version, and then pointing an avatar record at the result.
+/// </summary>
+public static class VrcFileUpload
+{
+    /// <summary>S3 requires every part but the last to be at least 5 MiB.</summary>
+    public const long MinimumPartBytes = 5L * 1024 * 1024;
+
+    /// <summary>A part size VRChat's own uploaders use for bundles.</summary>
+    public const long DefaultPartBytes = 25L * 1024 * 1024;
+
+    /// <summary>VRChat refuses a PC bundle above 200 MB and a mobile one above 10 MB.</summary>
+    public const long MaxPcBundleBytes = 200L * 1024 * 1024;
+
+    public const string PcPlatform = "standalonewindows";
+    public const string AndroidPlatform = "android";
+
+    /// <summary>The Unity version a bundle built for the current SDK reports.</summary>
+    public const string DefaultUnityVersion = "2022.3.22f1";
+
+    public static string MimeTypeFor(string extension) => extension.ToLowerInvariant() switch
+    {
+        ".vrca" => "application/x-avatar",
+        ".vrcw" => "application/x-world",
+        ".vrcp" => "application/x-prop",
+        ".png" => "image/png",
+        ".jpg" or ".jpeg" => "image/jpg",
+        ".webp" => "image/webp",
+        ".unitypackage" or ".gz" => "application/gzip",
+        _ => "application/octet-stream"
+    };
+
+    /// <summary>
+    /// Splits a file into the parts a multipart upload sends. An empty file has no
+    /// parts; anything else is cut at <paramref name="partSize"/> with a short last part.
+    /// </summary>
+    public static IReadOnlyList<VrcFilePart> PlanParts(long length, long partSize = DefaultPartBytes)
+    {
+        if (length <= 0)
+        {
+            return Array.Empty<VrcFilePart>();
+        }
+
+        if (partSize < MinimumPartBytes)
+        {
+            throw new ArgumentOutOfRangeException(nameof(partSize));
+        }
+
+        var parts = new List<VrcFilePart>();
+        long offset = 0;
+        var number = 1;
+        while (offset < length)
+        {
+            var size = Math.Min(partSize, length - offset);
+            parts.Add(new VrcFilePart(number, offset, size));
+            offset += size;
+            number++;
+        }
+
+        return parts;
+    }
+
+    /// <summary>The body of <c>POST file/{fileId}</c>: the md5 of the file and of its signature.</summary>
+    public static Dictionary<string, object> VersionPayload(
+        string fileMd5,
+        long fileSizeInBytes,
+        string signatureMd5,
+        long signatureSizeInBytes) => new(StringComparer.Ordinal)
+    {
+        ["fileMd5"] = fileMd5,
+        ["fileSizeInBytes"] = fileSizeInBytes,
+        ["signatureMd5"] = signatureMd5,
+        ["signatureSizeInBytes"] = signatureSizeInBytes
+    };
+
+    /// <summary>
+    /// The body of the finish call. A signature upload must not send ETags at all,
+    /// which is why they are left out rather than sent empty. VRChat still wants the
+    /// two deprecated fields, always "0".
+    /// </summary>
+    public static Dictionary<string, object> FinishPayload(IReadOnlyList<string>? etags)
+    {
+        var payload = new Dictionary<string, object>(StringComparer.Ordinal)
+        {
+            ["maxParts"] = "0",
+            ["nextPartNumber"] = "0"
+        };
+
+        if (etags is not null)
+        {
+            payload["etags"] = etags.ToArray();
+        }
+
+        return payload;
+    }
+
+    /// <summary>The body of <c>POST avatars</c> for a bundle that is already uploaded.</summary>
+    public static Dictionary<string, object> CreateAvatarPayload(
+        string name,
+        string assetUrl,
+        string imageUrl,
+        string releaseStatus,
+        string platform = PcPlatform,
+        string unityVersion = DefaultUnityVersion,
+        string? description = null)
+    {
+        var payload = new Dictionary<string, object>(StringComparer.Ordinal)
+        {
+            ["name"] = name,
+            ["assetUrl"] = assetUrl,
+            ["assetVersion"] = 1,
+            ["imageUrl"] = imageUrl,
+            ["releaseStatus"] = releaseStatus,
+            ["platform"] = platform,
+            ["unityVersion"] = unityVersion,
+            ["tags"] = Array.Empty<string>()
+        };
+
+        if (!string.IsNullOrWhiteSpace(description))
+        {
+            payload["description"] = description;
+        }
+
+        return payload;
+    }
+
+    /// <summary>
+    /// A read-only window over a file, so one multipart upload can send part 3
+    /// without sending the first two parts again. Disposing it closes the file.
+    /// </summary>
+    public static Stream Slice(Stream inner, long offset, long length)
+    {
+        if (inner is null)
+        {
+            throw new ArgumentNullException(nameof(inner));
+        }
+
+        if (offset < 0 || length < 0 || offset + length > inner.Length)
+        {
+            inner.Dispose();
+            throw new ArgumentOutOfRangeException(nameof(length));
+        }
+
+        inner.Seek(offset, SeekOrigin.Begin);
+        return new SliceStream(inner, length);
+    }
+
+    private sealed class SliceStream : Stream
+    {
+        private readonly Stream _inner;
+        private long _remaining;
+
+        public SliceStream(Stream inner, long length)
+        {
+            _inner = inner;
+            _remaining = length;
+        }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => _inner.Length;
+        public override long Position
+        {
+            get => _inner.Position;
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (_remaining <= 0)
+            {
+                return 0;
+            }
+
+            var read = _inner.Read(buffer, offset, (int)Math.Min(count, _remaining));
+            _remaining -= read;
+            return read;
+        }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (_remaining <= 0)
+            {
+                return 0;
+            }
+
+            var read = await _inner.ReadAsync(buffer[..(int)Math.Min(buffer.Length, _remaining)], cancellationToken)
+                .ConfigureAwait(false);
+            _remaining -= read;
+            return read;
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _inner.Dispose();
+            }
+
+            base.Dispose(disposing);
+        }
+    }
+
+    /// <summary>The file name VRChat shows for a bundle record.</summary>
+    public static string BundleFileName(string name, string platform = PcPlatform, string unityVersion = DefaultUnityVersion)
+        => $"Avatar - {name} - Asset bundle - {unityVersion}-{platform}.vrca";
+
+    /// <summary>The file name VRChat shows for a thumbnail record.</summary>
+    public static string ImageFileName(string name, string extension, string platform = PcPlatform, string unityVersion = DefaultUnityVersion)
+        => $"Avatar - {name} - Image - {unityVersion}-{platform}{extension}";
+}

@@ -5,6 +5,7 @@ using System.Net.Http;
 using System.Net.Sockets;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
 using System.Text.Json;
 using VrcCompanion.Models;
 
@@ -3733,6 +3734,427 @@ public sealed class VrcApiClient : IDisposable
         _avatarCache.Remove(avatarId);
         _ownAvatars = null;
         return true;
+    }
+
+    // ------------------------------------------------- avatar bundle upload
+    // VRChat's web API can publish an avatar bundle itself: create a file, create a
+    // version signed with BLAKE2b-256, upload the file and its signature as parts,
+    // finish the version, and then create an avatar record that points at the file.
+    // This is the path the VRChat SDK and the community uploaders take, so an avatar
+    // can be put on any account signed in here - it needs its .vrca, not Unity.
+    private static readonly HttpClient UploadHttp = new() { Timeout = Timeout.InfiniteTimeSpan };
+
+    public sealed record AvatarBundleUpload(string AvatarId, string AssetUrl, string ImageUrl);
+
+    /// <summary>
+    /// Publishes a .vrca on the signed-in account as a new avatar, with the saved
+    /// picture as its thumbnail. Returns the new avatar id.
+    /// </summary>
+    public async Task<AvatarBundleUpload> UploadAvatarBundleAsync(
+        string bundlePath,
+        string? imagePath,
+        string name,
+        string releaseStatus = "private",
+        IProgress<string>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            throw new InvalidOperationException("The avatar needs a name.");
+        }
+
+        if (!File.Exists(bundlePath))
+        {
+            throw new FileNotFoundException("The bundle file is gone.", bundlePath);
+        }
+
+        var bundle = new FileInfo(bundlePath);
+        if (bundle.Length <= 0)
+        {
+            throw new InvalidOperationException("The bundle file is empty.");
+        }
+
+        if (bundle.Length > VrcFileUpload.MaxPcBundleBytes)
+        {
+            throw new InvalidOperationException(
+                $"VRChat accepts at most {VrcFileUpload.MaxPcBundleBytes / (1024 * 1024)} MB for a PC avatar bundle; this one is {bundle.Length / (1024 * 1024)} MB.");
+        }
+
+        name = name.Trim();
+        if (name.Length > 60)
+        {
+            name = name[..60].TrimEnd();
+        }
+
+        progress?.Report("Reading the bundle…");
+        string fileMd5;
+        string signatureMd5;
+        byte[] signature;
+        using (var stream = File.OpenRead(bundlePath))
+        {
+            fileMd5 = Convert.ToBase64String(await MD5.HashDataAsync(stream, cancellationToken).ConfigureAwait(false));
+            stream.Position = 0;
+            signature = Blake2b.Hash(stream);
+            signatureMd5 = Convert.ToBase64String(MD5.HashData(signature));
+        }
+
+        progress?.Report("Creating the file record…");
+        var fileId = await CreateFileRecordAsync(
+            VrcFileUpload.BundleFileName(name),
+            VrcFileUpload.MimeTypeFor(".vrca"),
+            ".vrca",
+            cancellationToken).ConfigureAwait(false);
+
+        progress?.Report("Signing the bundle…");
+        var version = await CreateFileVersionAsync(
+            fileId,
+            fileMd5,
+            bundle.Length,
+            signatureMd5,
+            signature.Length,
+            cancellationToken).ConfigureAwait(false);
+
+        await UploadFileDataAsync(
+            fileId,
+            version.Version,
+            "file",
+            simple: version.FileCategory == "simple",
+            length: bundle.Length,
+            md5: fileMd5,
+            contentType: "application/x-avatar",
+            openRange: (offset, length) => VrcFileUpload.Slice(File.OpenRead(bundlePath), offset, length),
+            label: "bundle",
+            progress: progress,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        await UploadFileDataAsync(
+            fileId,
+            version.Version,
+            "signature",
+            simple: version.SignatureCategory == "simple",
+            length: signature.Length,
+            md5: signatureMd5,
+            contentType: "application/octet-stream",
+            openRange: (_, _) => new MemoryStream(signature, writable: false),
+            label: "signature",
+            progress: progress,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        progress?.Report("Waiting for VRChat to process the bundle…");
+        var assetUrl = await GetFileUrlAsync(fileId, version.Version, cancellationToken).ConfigureAwait(false);
+
+        progress?.Report("Uploading the picture…");
+        var imageUrl = await UploadImageFileAsync(name, imagePath, cancellationToken).ConfigureAwait(false);
+
+        progress?.Report("Creating the avatar…");
+        var payload = VrcFileUpload.CreateAvatarPayload(name, assetUrl, imageUrl, releaseStatus);
+        var avatarBody = await SendApiAsync(
+            HttpMethod.Post,
+            "avatars",
+            JsonContent.Create(payload),
+            cancellationToken).ConfigureAwait(false);
+
+        var avatarId = string.Empty;
+        try
+        {
+            using var document = JsonDocument.Parse(avatarBody);
+            if (document.RootElement.TryGetProperty("id", out var id))
+            {
+                avatarId = id.GetString() ?? string.Empty;
+            }
+        }
+        catch (JsonException)
+        {
+            // The avatar might exist while the response is unreadable; a caller can reload.
+        }
+
+        _ownAvatars = null;
+        if (!string.IsNullOrEmpty(avatarId))
+        {
+            _avatarCache.Remove(avatarId);
+        }
+
+        return new AvatarBundleUpload(avatarId, assetUrl, imageUrl);
+    }
+
+    /// <summary>Uploads a PNG/JPEG as a VRChat image file and returns its URL.</summary>
+    private async Task<string> UploadImageFileAsync(
+        string avatarName,
+        string? imagePath,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(imagePath) || !File.Exists(imagePath))
+        {
+            throw new InvalidOperationException("A new avatar needs a thumbnail picture, and none was saved for this one.");
+        }
+
+        var extension = Path.GetExtension(imagePath).ToLowerInvariant();
+        if (extension is not (".png" or ".jpg" or ".jpeg" or ".webp"))
+        {
+            extension = ".png";
+        }
+
+        var mime = VrcFileUpload.MimeTypeFor(extension);
+        var length = new FileInfo(imagePath).Length;
+        string md5;
+        byte[] signature;
+        using (var stream = File.OpenRead(imagePath))
+        {
+            md5 = Convert.ToBase64String(await MD5.HashDataAsync(stream, cancellationToken).ConfigureAwait(false));
+            stream.Position = 0;
+            signature = Blake2b.Hash(stream);
+        }
+
+        var fileId = await CreateFileRecordAsync(
+            VrcFileUpload.ImageFileName(avatarName, extension),
+            mime,
+            extension,
+            cancellationToken).ConfigureAwait(false);
+
+        var signatureMd5 = Convert.ToBase64String(MD5.HashData(signature));
+        var version = await CreateFileVersionAsync(
+            fileId,
+            md5,
+            length,
+            signatureMd5,
+            signature.Length,
+            cancellationToken).ConfigureAwait(false);
+
+        await UploadFileDataAsync(
+            fileId,
+            version.Version,
+            "file",
+            simple: version.FileCategory == "simple",
+            length: length,
+            md5: md5,
+            contentType: mime,
+            openRange: (offset, partLength) => VrcFileUpload.Slice(File.OpenRead(imagePath), offset, partLength),
+            label: "picture",
+            progress: null,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        await UploadFileDataAsync(
+            fileId,
+            version.Version,
+            "signature",
+            simple: version.SignatureCategory == "simple",
+            length: signature.Length,
+            md5: signatureMd5,
+            contentType: "application/octet-stream",
+            openRange: (_, _) => new MemoryStream(signature, writable: false),
+            label: "signature",
+            progress: null,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        return await GetFileUrlAsync(fileId, version.Version, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<string> CreateFileRecordAsync(
+        string name,
+        string mimeType,
+        string extension,
+        CancellationToken cancellationToken)
+    {
+        var body = await SendApiAsync(
+            HttpMethod.Post,
+            "file",
+            JsonContent.Create(new { name, mimeType, extension }),
+            cancellationToken).ConfigureAwait(false);
+
+        using var document = JsonDocument.Parse(body);
+        if (!document.RootElement.TryGetProperty("id", out var id) ||
+            string.IsNullOrWhiteSpace(id.GetString()))
+        {
+            throw new VrcApiException(0, "VRChat did not return a file id for the upload.");
+        }
+
+        return id.GetString()!;
+    }
+
+    private readonly record struct FileVersionInfo(int Version, string FileCategory, string SignatureCategory);
+
+    private async Task<FileVersionInfo> CreateFileVersionAsync(
+        string fileId,
+        string fileMd5,
+        long fileLength,
+        string signatureMd5,
+        long signatureLength,
+        CancellationToken cancellationToken)
+    {
+        var payload = VrcFileUpload.VersionPayload(fileMd5, fileLength, signatureMd5, signatureLength);
+        var body = await SendApiAsync(
+            HttpMethod.Post,
+            $"file/{Uri.EscapeDataString(fileId)}",
+            JsonContent.Create(payload),
+            cancellationToken).ConfigureAwait(false);
+
+        using var document = JsonDocument.Parse(body);
+        var root = document.RootElement;
+        var version = root.TryGetProperty("version", out var versionElement) && versionElement.TryGetInt32(out var parsed)
+            ? parsed
+            : 1;
+
+        static string Category(JsonElement root, string name)
+        {
+            if (root.TryGetProperty(name, out var part) &&
+                part.ValueKind == JsonValueKind.Object &&
+                part.TryGetProperty("category", out var category) &&
+                category.ValueKind == JsonValueKind.String)
+            {
+                return category.GetString() ?? "simple";
+            }
+
+            return "simple";
+        }
+
+        return new FileVersionInfo(version, Category(root, "file"), Category(root, "signature"));
+    }
+
+    /// <summary>Uploads one part of a file version: the data itself, or its signature.</summary>
+    private async Task UploadFileDataAsync(
+        string fileId,
+        int version,
+        string fileType,
+        bool simple,
+        long length,
+        string md5,
+        string contentType,
+        Func<long, long, Stream> openRange,
+        string label,
+        IProgress<string>? progress,
+        CancellationToken cancellationToken)
+    {
+        if (simple)
+        {
+            var url = await StartFilePartAsync(fileId, version, fileType, null, cancellationToken).ConfigureAwait(false);
+            using var stream = openRange(0, length);
+            using var content = new StreamContent(stream);
+            content.Headers.ContentMD5 = Convert.FromBase64String(md5);
+            content.Headers.ContentType = new MediaTypeHeaderValue(contentType);
+            await PutToUploadUrlAsync(url, content, cancellationToken).ConfigureAwait(false);
+            await FinishFilePartAsync(fileId, version, fileType, null, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        var parts = VrcFileUpload.PlanParts(length);
+        var etags = new List<string>(parts.Count);
+        var done = 0L;
+        foreach (var part in parts)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var url = await StartFilePartAsync(fileId, version, fileType, part.Number, cancellationToken).ConfigureAwait(false);
+            using (var stream = openRange(part.Offset, part.Length))
+            using (var content = new StreamContent(stream, (int)part.Length))
+            {
+                var etag = await PutToUploadUrlAsync(url, content, cancellationToken).ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(etag))
+                {
+                    etags.Add(etag);
+                }
+            }
+
+            done += part.Length;
+            progress?.Report($"Uploading the {label}: {done / (1024 * 1024)} of {length / (1024 * 1024)} MB…");
+        }
+
+        await FinishFilePartAsync(fileId, version, fileType, etags, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<string> StartFilePartAsync(
+        string fileId,
+        int version,
+        string fileType,
+        int? partNumber,
+        CancellationToken cancellationToken)
+    {
+        var path = $"file/{Uri.EscapeDataString(fileId)}/{version}/{fileType}/start" +
+                   (partNumber is null ? string.Empty : $"?partNumber={partNumber.Value}");
+        var body = await SendApiAsync(HttpMethod.Put, path, null, cancellationToken).ConfigureAwait(false);
+
+        using var document = JsonDocument.Parse(body);
+        if (document.RootElement.TryGetProperty("url", out var url) &&
+            !string.IsNullOrWhiteSpace(url.GetString()))
+        {
+            return url.GetString()!;
+        }
+
+        throw new VrcApiException(0, "VRChat did not return an upload URL for this part.");
+    }
+
+    private async Task FinishFilePartAsync(
+        string fileId,
+        int version,
+        string fileType,
+        IReadOnlyList<string>? etags,
+        CancellationToken cancellationToken)
+    {
+        var payload = VrcFileUpload.FinishPayload(etags);
+        await SendApiAsync(
+            HttpMethod.Put,
+            $"file/{Uri.EscapeDataString(fileId)}/{version}/{fileType}/finish",
+            JsonContent.Create(payload),
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>PUTs a part to the S3 URL VRChat handed back, and answers its ETag.</summary>
+    private static async Task<string?> PutToUploadUrlAsync(
+        string url,
+        HttpContent content,
+        CancellationToken cancellationToken)
+    {
+        using var response = await UploadHttp.PutAsync(url, content, cancellationToken).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            throw new VrcApiException(
+                (int)response.StatusCode,
+                string.IsNullOrWhiteSpace(text) ? "The upload was refused." : text);
+        }
+
+        return response.Headers.ETag?.Tag;
+    }
+
+    /// <summary>
+    /// The finished file's URL. VRChat processes an uploaded version after its parts
+    /// finish, so the first read can still be empty; this waits a few seconds instead
+    /// of failing an upload that is only queued.
+    /// </summary>
+    private async Task<string> GetFileUrlAsync(string fileId, int version, CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; attempt < 8; attempt++)
+        {
+            if (attempt > 0)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
+            }
+
+            var body = await SendApiAsync(
+                HttpMethod.Get,
+                $"file/{Uri.EscapeDataString(fileId)}",
+                null,
+                cancellationToken).ConfigureAwait(false);
+
+            using var document = JsonDocument.Parse(body);
+            if (document.RootElement.TryGetProperty("versions", out var versions) &&
+                versions.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var entry in versions.EnumerateArray())
+                {
+                    if (entry.TryGetProperty("version", out var number) &&
+                        number.TryGetInt32(out var value) &&
+                        value == version &&
+                        entry.TryGetProperty("file", out var file) &&
+                        file.ValueKind == JsonValueKind.Object &&
+                        file.TryGetProperty("url", out var url) &&
+                        !string.IsNullOrWhiteSpace(url.GetString()))
+                    {
+                        return url.GetString()!;
+                    }
+                }
+            }
+        }
+
+        throw new VrcApiException(0, "VRChat has not finished processing the upload yet. Try again in a moment.");
     }
 
     /// <summary>Every avatar favourite on the account (id plus the record id).</summary>

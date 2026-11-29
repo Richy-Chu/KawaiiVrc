@@ -2963,7 +2963,7 @@
                                     <!-- The lists a reinstall loses that the data zip does not hold: friends,
                                          avatar metadata, and the uploaded avatars with their pictures. -->
                                     <TextBlock Text="Also back up" Style="{StaticResource FieldLabel}" Margin="0,14,0,0" />
-                                    <TextBlock Text="Friends and avatar lists as JSON. Uploaded avatars are saved differently: their name and picture go into a folder, because VRChat only accepts a re-upload from its Unity SDK."
+                                    <TextBlock Text="Friends and avatar lists as JSON; uploaded avatars are saved as their name and picture in a folder. The helper below puts favourites and pictures back, and publishes a saved .vrca as a new avatar on whichever account is signed in."
                                                Style="{StaticResource MutedText}"
                                                TextWrapping="Wrap"
                                                Margin="0,3,0,8" />
@@ -2979,6 +2979,10 @@
                                         <Button Style="{StaticResource SecondaryButton}"
                                                 Content="Back up uploaded avatars"
                                                 Command="{Binding BackupUploadedAvatarsCommand}"
+                                                Margin="0,0,8,8" />
+                                        <Button Style="{StaticResource SecondaryButton}"
+                                                Content="Restore favourite avatars"
+                                                Command="{Binding RestoreFavoritesCommand}"
                                                 Margin="0,0,8,8" />
                                         <Button x:Name="ReuploadButton"
                                                 Style="{StaticResource PrimaryButton}"
@@ -3147,6 +3151,49 @@
                                                                             Margin="0,9,0,0"
                                                                             Command="{Binding ApplyAvatarUploadCommand}" />
                                                                     <TextBlock Text="{Binding ReuploadUploadStatus}"
+                                                                               Style="{StaticResource MutedText}"
+                                                                               TextWrapping="Wrap"
+                                                                               Margin="0,6,0,0" />
+                                                                </StackPanel>
+                                                            </Border>
+
+                                                            <!-- The other half of an avatar: the bundle. VRChat's web API
+                                                                 takes a signed .vrca and creates the record, so an avatar can be
+                                                                 put on any account that is signed in - no Unity needed. -->
+                                                            <Border BorderBrush="{StaticResource SoftBorderBrush}"
+                                                                    BorderThickness="0,1,0,0"
+                                                                    Margin="0,12,0,0"
+                                                                    Padding="0,10,0,0">
+                                                                <StackPanel>
+                                                                    <TextBlock Text="Restore the 3D avatar itself" Style="{StaticResource FieldLabel}" />
+                                                                    <TextBlock Text="Pick the .vrca your Unity project built for this avatar, or the bundle you kept. It is uploaded to the account signed in here and becomes a new avatar with this name and picture. To restore onto another account, switch to it first."
+                                                                               Style="{StaticResource MutedText}"
+                                                                               TextWrapping="Wrap"
+                                                                               Margin="0,4,0,8" />
+                                                                    <WrapPanel>
+                                                                        <Button Style="{StaticResource SecondaryButton}"
+                                                                                Content="Choose .vrca…"
+                                                                                Command="{Binding ChooseReuploadBundleCommand}"
+                                                                                Margin="0,0,8,6" />
+                                                                        <Button Style="{StaticResource PrimaryButton}"
+                                                                                Content="Upload as a new avatar"
+                                                                                Command="{Binding UploadBundleAsAvatarCommand}"
+                                                                                Margin="0,0,8,6" />
+                                                                        <Button Style="{StaticResource GhostButton}"
+                                                                                Content="Cancel upload"
+                                                                                Command="{Binding CancelBundleUploadCommand}"
+                                                                                Margin="0,0,8,6"
+                                                                                Visibility="{Binding IsBundleUploading, Converter={StaticResource BoolToVis}}" />
+                                                                    </WrapPanel>
+                                                                    <TextBlock Text="{Binding ReuploadBundleText}"
+                                                                               Style="{StaticResource MutedText}"
+                                                                               TextWrapping="Wrap"
+                                                                               Margin="0,2,0,0" />
+                                                                    <CheckBox Content="List the new avatar as public"
+                                                                              Style="{StaticResource FriendlyCheckBox}"
+                                                                              IsChecked="{Binding ReuploadBundlePublic}"
+                                                                              Margin="0,8,0,0" />
+                                                                    <TextBlock Text="{Binding ReuploadBundleStatus}"
                                                                                Style="{StaticResource MutedText}"
                                                                                TextWrapping="Wrap"
                                                                                Margin="0,6,0,0" />
@@ -7488,11 +7535,11 @@
                                                Foreground="{StaticResource TextBrush}"
                                                TextTrimming="CharacterEllipsis" />
                                     <TextBlock FontSize="11" Foreground="{StaticResource MutedBrush}" Margin="0,3,0,0">
-                                        <Run Text="{Binding SocialViewModel.SessionWhenText}" />
+                                        <Run Text="{Binding SocialViewModel.SessionWhenText, Mode=OneWay}" />
                                         <Run Text=" · " />
-                                        <Run Text="{Binding SocialViewModel.SessionDurationText}" FontWeight="SemiBold" />
+                                        <Run Text="{Binding SocialViewModel.SessionDurationText, Mode=OneWay}" FontWeight="SemiBold" />
                                         <Run Text=" · " />
-                                        <Run Text="{Binding SocialViewModel.SessionIndexText}" />
+                                        <Run Text="{Binding SocialViewModel.SessionIndexText, Mode=OneWay}" />
                                     </TextBlock>
                                 </StackPanel>
                                 <Button Grid.Column="2"
