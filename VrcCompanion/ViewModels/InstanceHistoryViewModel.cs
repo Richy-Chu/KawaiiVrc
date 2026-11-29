@@ -806,10 +806,21 @@ public sealed class InstanceHistoryViewModel : ViewModelBase, IDisposable
         }
     }
 
+    /// <summary>
+    /// A busy entry can hold forty players, and a display-name search is the most expensive
+    /// read the app makes (it is also the one every other section queues behind). The first
+    /// rows are hydrated when the entry opens and the rest on the next open, rather than
+    /// holding the shared request gate for half a minute.
+    /// </summary>
+    private const int MaxNameSearchesPerEntry = 6;
+    private const int MaxProfileReadsPerEntry = 16;
+
     private async Task HydrateEntryAsync(InstanceHistoryItem item)
     {
         await HydrateEntryWorldAsync(item);
 
+        var searches = 0;
+        var profileReads = 0;
         foreach (var player in item.Players.ToList())
         {
             if (SelectedEntry != item)
@@ -819,6 +830,12 @@ public sealed class InstanceHistoryViewModel : ViewModelBase, IDisposable
 
             if (!player.CanOpenProfile)
             {
+                if (searches >= MaxNameSearchesPerEntry)
+                {
+                    continue;
+                }
+
+                searches++;
                 // VRChat logs only carry usr_ ids for some names. Resolve the
                 // rest by an exact display-name match so people outside the
                 // friends list still get a picture and a profile link.
@@ -842,6 +859,12 @@ public sealed class InstanceHistoryViewModel : ViewModelBase, IDisposable
                 continue;
             }
 
+            if (profileReads >= MaxProfileReadsPerEntry)
+            {
+                continue;
+            }
+
+            profileReads++;
             try
             {
                 var user = await _api.GetUserAsync(player.UserId);

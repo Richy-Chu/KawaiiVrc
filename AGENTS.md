@@ -6,13 +6,13 @@ KawaiiVrc is a WPF app (`VrcCompanion/`, net8.0-windows10.0.19041.0) with its xu
     dotnet build VrcCompanion.Tests/VrcCompanion.Tests.csproj -c Release -v q --nologo
     dotnet test VrcCompanion.Tests/VrcCompanion.Tests.csproj -c Release --no-build --nologo
 
-A full run is 1163 tests and takes about 5 minutes. CI builds with SDK 8, while a
+A full run is 1173 tests and takes about 5 minutes. CI builds with SDK 8, while a
 newer SDK may be the local default: to check SDK 8 compatibility, write a `global.json` with
 `{"sdk":{"version":"8.0.427","rollForward":"latestPatch"}}`, build, then delete it.
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.176**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.177**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -128,6 +128,29 @@ file inline and never freed it.
 
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
+
+### What 1.0.177 changed
+
+- **A request log exists: `%LOCALAPPDATA%\VrcCompanion\requests.log`.** `Services/RequestTrace` counts every
+  `SendApiAsync`, `SendUrgentApiAsync` and community index read, and writes one line per 30 s window (request
+  count, failures, 429s, time queued behind the app's gate, and the six busiest endpoint groups with average
+  and max time), plus a line for any single request over a second. Endpoint ids are stripped (`users/usr_123`
+  is `users`) so a page of rows reads as one group. Bounded and safe to delete; `RequestTraceTests` pins the
+  grouping and the window text.
+- **The instance roster no longer queues the whole app behind itself.** `InstanceViewModel` hydrated every
+  player one request at a time (a user read, plus the heavy `profile/{id}?withGroupsAndWorlds=true` when the
+  user had no picture). A 27-player instance meant tens of requests at ~200 ms spacing on the shared gate,
+  which is why worlds, friends and the instance stalled. It now hydrates at most 8 players per roster refresh
+  (the rest on the next one) and only asks for a profile after a user record answered. **Do not move
+  `users/{id}` reads onto their own gate:** that was tried and it reorders the avatar/profile lookups pinned by
+  `FriendAvatarProfileTests` (`UnresolvedProfileImageFallsBackToTheProfilePictureWithoutClaimingPrivate`,
+  `OpenProfilePicksUpAvatarSearchResultsAddedLater`).
+- **An instance-history entry hydrates within a budget.** `HydrateEntryAsync` used to run a display-name search
+  (the most expensive read, on the shared gate) and two reads per player for every player in the entry. It is
+  capped at 6 name searches and 16 profile reads per open; the remaining rows fill on the next open.
+- **No per-switch request anywhere.** 1.0.176 removed the switch-triggered `/auth/user` read; a sweep for
+  request-per-row paths after it found the roster, the history hydration and the avatar popup (which asks at
+  most once per click, through the 60 s shared account read). The Activity feed and its paging stay local.
 
 ### What 1.0.176 changed
 

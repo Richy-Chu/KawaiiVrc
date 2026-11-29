@@ -1379,10 +1379,15 @@ public sealed class InstanceViewModel : ViewModelBase
             return;
         }
 
+        // One player record is one request, and every request is queued with the world, friend
+        // and instance reads. A 27-player instance used to spend tens of seconds filling every
+        // row before anything else could run. The first rows are hydrated now and the rest on
+        // the next roster refresh, which is what keeps the instance itself responsive.
+        const int ProfilesPerPass = 8;
         IsResolvingProfiles = true;
         try
         {
-            foreach (var player in unresolved)
+            foreach (var player in unresolved.Take(ProfilesPerPass))
             {
                 if (cancellationToken.IsCancellationRequested || version != _loadVersion)
                 {
@@ -1402,7 +1407,11 @@ public sealed class InstanceViewModel : ViewModelBase
                         }
                     }
 
-                    if (string.IsNullOrWhiteSpace(player.AvatarUrl))
+                    // The profile endpoint is heavy (it carries groups and worlds), so it is
+                    // only worth asking when the user record answered and still had no
+                    // picture. A failed or throttled user read is not a reason to spend a
+                    // second, heavier request on every player in the instance.
+                    if (string.IsNullOrWhiteSpace(player.AvatarUrl) && player.HasProfile)
                     {
                         var profile = await _api.GetProfileAsync(
                             player.UserId,

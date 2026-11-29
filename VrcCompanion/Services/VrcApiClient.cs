@@ -52,6 +52,8 @@ public sealed class VrcApiClient : IDisposable
     private readonly SessionStore _sessionStore;
     private readonly SemaphoreSlim _requestGate = new(1, 1);
 
+
+
     // Avatar detail lookups are independent, read-only requests. Queuing them
     // behind the one-at-a-time spacing gate made a list of favourites fill in
     // one avatar every 200 ms; a small parallel gate is still polite to the API
@@ -3167,9 +3169,11 @@ public sealed class VrcApiClient : IDisposable
         var results = new List<Avatar>();
         try
         {
+            var total = Stopwatch.StartNew();
             using var response = await CommunityHttpForThisClient.GetAsync(
                 $"https://avtr.icu/{path}",
                 cancellationToken);
+            RequestTrace.Record("index", "GET", path, (int)response.StatusCode, TimeSpan.Zero, total.Elapsed);
             if (!response.IsSuccessStatusCode)
             {
                 System.Diagnostics.Debug.WriteLine($"avtr.icu {path}: {(int)response.StatusCode}");
@@ -4183,11 +4187,15 @@ public sealed class VrcApiClient : IDisposable
         CancellationToken cancellationToken,
         string? basicAuthToken = null)
     {
-        var parallelRead = method == HttpMethod.Get &&
-                           content is null &&
-                           path.StartsWith("avatars/", StringComparison.Ordinal);
-        var gate = parallelRead ? _avatarReadGate : _requestGate;
+        var avatarRead = method == HttpMethod.Get &&
+                         content is null &&
+                         path.StartsWith("avatars/", StringComparison.Ordinal);
+        var parallelRead = avatarRead;
+        var gate = avatarRead ? _avatarReadGate : _requestGate;
+        var wait = Stopwatch.StartNew();
         await gate.WaitAsync(cancellationToken);
+        wait.Stop();
+        var total = Stopwatch.StartNew();
         try
         {
             for (var attempt = 0; ; attempt++)
@@ -4210,13 +4218,21 @@ public sealed class VrcApiClient : IDisposable
                 }
                 using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseContentRead, cancellationToken);
                 var body = await response.Content.ReadAsStringAsync(cancellationToken);
+                RequestTrace.Record(
+                    "api",
+                    method.Method,
+                    path,
+                    (int)response.StatusCode,
+                    wait.Elapsed,
+                    total.Elapsed,
+                    throttled: (int)response.StatusCode == 429);
 
                 // Back off briefly if VRChat throttles us. Requests with a body
                 // cannot be replayed, so only plain reads are retried.
                 if ((int)response.StatusCode == 429 && attempt < RateLimitRetries && content is null)
                 {
-                    var wait = response.Headers.RetryAfter?.Delta ?? TimeSpan.FromSeconds(2 * (attempt + 1));
-                    await Task.Delay(wait, cancellationToken);
+                    var backoff = response.Headers.RetryAfter?.Delta ?? TimeSpan.FromSeconds(2 * (attempt + 1));
+                    await Task.Delay(backoff, cancellationToken);
                     continue;
                 }
 
@@ -4227,6 +4243,14 @@ public sealed class VrcApiClient : IDisposable
 
                 return body;
             }
+        }
+        catch (Exception ex) when (ex is not VrcApiException && !cancellationToken.IsCancellationRequested)
+        {
+            // A transport failure has no status. It still belongs in the count, because a
+            // burst of failed reads is what makes a page look stuck. (A refused record was
+            // already counted with its status before it was thrown.)
+            RequestTrace.Record("api", method.Method, path, 0, wait.Elapsed, total.Elapsed);
+            throw;
         }
         finally
         {
@@ -4246,11 +4270,13 @@ public sealed class VrcApiClient : IDisposable
         CancellationToken cancellationToken)
     {
         using var request = new HttpRequestMessage(method, path) { Content = content };
+        var total = Stopwatch.StartNew();
         using var response = await _http.SendAsync(
             request,
             HttpCompletionOption.ResponseContentRead,
             cancellationToken);
         var body = await response.Content.ReadAsStringAsync(cancellationToken);
+        RequestTrace.Record("urgent", method.Method, path, (int)response.StatusCode, TimeSpan.Zero, total.Elapsed);
 
         if (!response.IsSuccessStatusCode)
         {
