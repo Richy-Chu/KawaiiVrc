@@ -385,6 +385,73 @@ public class InstanceTests
         });
     }
 
+    [Fact]
+    public void AJoinKeepsAHydratedLogPlayerWithoutReadingThemAgain()
+    {
+        WpfTestHost.RunAsync(async () =>
+        {
+            var logPath = Path.Combine(Path.GetTempPath(), "vrccompanion-hydrated-reload-" + Guid.NewGuid().ToString("N") + ".log");
+            try
+            {
+                File.WriteAllText(logPath, string.Join('\n', new[]
+                {
+                    $"2026.11.14 12:00:00 Log - [Behaviour] Joining {Location}",
+                    $"2026.11.14 12:00:01 Log - [Behaviour] OnPlayerJoined Logged Person ({LoggedUserId})",
+                    string.Empty
+                }));
+
+                var handler = new InstanceHandler();
+                using var client = new VrcApiClient(null, handler);
+                var current = new VrcUser
+                {
+                    Id = CurrentUserId,
+                    DisplayName = "Me",
+                    Username = "me",
+                    Location = "offline"
+                };
+
+                var viewModel = new InstanceViewModel(
+                    client,
+                    ImageLoader.Shared,
+                    new VrChatLogPlayerService(() => logPath, () => true));
+
+                await viewModel.LoadAsync(current, Array.Empty<FriendItem>());
+                Assert.True(
+                    viewModel.HasInstance && viewModel.Players.Any(player => player.UserId == LoggedUserId),
+                    $"no roster: instance={viewModel.HasInstance} error={viewModel.ErrorMessage} " +
+                    $"players=[{string.Join(", ", viewModel.Players.Select(player => player.UserId + ":" + player.DisplayName))}]");
+                var first = viewModel.Players.First(player => player.UserId == LoggedUserId);
+                await Settle.UntilAsync(
+                    () => first.HasProfile && first.ProfilePictureAttempted,
+                    "the log player was never hydrated");
+                var reads = handler.RequestsFor(LoggedUserId);
+                Assert.True(reads > 0, "the row was never read at all");
+
+                // A join rebuilds every row from the log, which carries no profile. The row
+                // must keep what the app already knows instead of becoming a generic icon and
+                // spending the same reads again.
+                File.AppendAllText(
+                    logPath,
+                    "2026.11.14 12:00:05 Log - [Behaviour] OnPlayerJoined Late Owl (usr_77777777-7777-7777-7777-777777777777)\n");
+                Assert.True(
+                    await viewModel.RefreshRosterFromLogAsync(current, Array.Empty<FriendItem>(), Location),
+                    "the roster was not rebuilt from the log");
+                Assert.True(
+                    viewModel.Players.Any(player => player.UserId == LoggedUserId),
+                    $"the rebuilt roster lost the hydrated player: " +
+                    $"[{string.Join(", ", viewModel.Players.Select(player => player.UserId + ":" + player.DisplayName))}]");
+                var again = viewModel.Players.First(player => player.UserId == LoggedUserId);
+                Assert.True(again.HasProfile, "the rebuilt row lost the profile it already had");
+                Assert.Equal("Logged Person", again.DisplayName);
+                Assert.Equal(reads, handler.RequestsFor(LoggedUserId));
+            }
+            finally
+            {
+                File.Delete(logPath);
+            }
+        });
+    }
+
     /// <summary>The view model uses WPF collection views.</summary>
     private static void RunOnSta(Action action)
     {
@@ -413,10 +480,20 @@ public class InstanceTests
     private sealed class InstanceHandler : HttpMessageHandler
     {
         private int _requests;
+        private readonly Dictionary<string, int> _paths = new(StringComparer.Ordinal);
 
         public int Requests => Volatile.Read(ref _requests);
 
         public string LastPath { get; private set; } = string.Empty;
+
+        /// <summary>How many reads named this user, by the record or profile endpoint.</summary>
+        public int RequestsFor(string userId)
+        {
+            lock (_paths)
+            {
+                return _paths.TryGetValue(userId, out var count) ? count : 0;
+            }
+        }
 
         protected override Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
@@ -425,6 +502,17 @@ public class InstanceTests
             Interlocked.Increment(ref _requests);
             LastPath = request.RequestUri?.AbsolutePath ?? string.Empty;
             var path = LastPath;
+
+            if (path.Contains("/users/", StringComparison.Ordinal) ||
+                path.Contains("/profile/", StringComparison.Ordinal))
+            {
+                var lastSegment = path.Split('/').LastOrDefault() ?? string.Empty;
+                var id = Uri.UnescapeDataString(lastSegment);
+                lock (_paths)
+                {
+                    _paths[id] = (_paths.TryGetValue(id, out var count) ? count : 0) + 1;
+                }
+            }
 
             if (path.Contains("/instances/", StringComparison.Ordinal))
             {

@@ -85,6 +85,13 @@ public sealed class VrcApiClient : IDisposable
     private readonly BoundedCache<string, IReadOnlyList<Group>> _userGroupsCache = new(MaxCachedGroupLists, StringComparer.Ordinal);
     private DateTimeOffset _lastRequestAt = DateTimeOffset.MinValue;
 
+    // VRChat refuses a marketplace avatar search (429) long before it throttles a record
+    // read, and every refused search used to be retried twice while holding the one request
+    // gate: about nine seconds during which nothing else in the app could load. A refusal now
+    // parks searches for a minute instead of queueing more of them.
+    private static readonly TimeSpan AvatarSearchCooldown = TimeSpan.FromSeconds(60);
+    private DateTimeOffset _avatarSearchCooldownUntil = DateTimeOffset.MinValue;
+
     public VrcApiClient(SessionStore? sessionStore = null)
         : this(sessionStore, null)
     {
@@ -1639,6 +1646,19 @@ public sealed class VrcApiClient : IDisposable
             ? "all"
             : filter.ReleaseStatus;
 
+        if (DateTimeOffset.UtcNow < _avatarSearchCooldownUntil)
+        {
+            // Still cooling down: answer without a request, so a page of rows that each ask
+            // for a name does not rebuild the queue that made the app stall.
+            return new AvatarSearchResult
+            {
+                Avatars = new List<Avatar>(),
+                TotalCount = 0,
+                Page = page,
+                PageSize = pageSize
+            };
+        }
+
         var offset = (page - 1) * pageSize;
         var path = $"avatars?n={pageSize}&offset={offset}" +
                    $"&releaseStatus={Uri.EscapeDataString(releaseStatus)}";
@@ -1659,7 +1679,25 @@ public sealed class VrcApiClient : IDisposable
 
         // VRChat cannot browse other people's avatars for a normal account, so
         // there is no browse mode here: the community index serves that view.
-        var body = await SendApiAsync(HttpMethod.Get, path, null, cancellationToken);
+        string body;
+        try
+        {
+            // This endpoint throttles aggressively and is never on the critical path of a
+            // page: one attempt, then a cooldown. Retrying it held the shared gate long
+            // enough for worlds, players and the instance to look frozen.
+            body = await SendApiAsync(
+                HttpMethod.Get,
+                path,
+                null,
+                cancellationToken,
+                retryOnRateLimit: false);
+        }
+        catch (VrcApiException ex) when (ex.StatusCode == 429)
+        {
+            _avatarSearchCooldownUntil = DateTimeOffset.UtcNow + AvatarSearchCooldown;
+            throw;
+        }
+
         var avatars = Deserialize<List<Avatar>>(body) ?? new List<Avatar>();
 
         // The avatar list endpoint reports no total, so a full page implies more.
@@ -4185,7 +4223,8 @@ public sealed class VrcApiClient : IDisposable
         string path,
         HttpContent? content,
         CancellationToken cancellationToken,
-        string? basicAuthToken = null)
+        string? basicAuthToken = null,
+        bool retryOnRateLimit = true)
     {
         var avatarRead = method == HttpMethod.Get &&
                          content is null &&
@@ -4196,6 +4235,7 @@ public sealed class VrcApiClient : IDisposable
         await gate.WaitAsync(cancellationToken);
         wait.Stop();
         var total = Stopwatch.StartNew();
+        var gateHeld = true;
         try
         {
             for (var attempt = 0; ; attempt++)
@@ -4229,10 +4269,19 @@ public sealed class VrcApiClient : IDisposable
 
                 // Back off briefly if VRChat throttles us. Requests with a body
                 // cannot be replayed, so only plain reads are retried.
-                if ((int)response.StatusCode == 429 && attempt < RateLimitRetries && content is null)
+                if ((int)response.StatusCode == 429 &&
+                    retryOnRateLimit &&
+                    attempt < RateLimitRetries &&
+                    content is null)
                 {
                     var backoff = response.Headers.RetryAfter?.Delta ?? TimeSpan.FromSeconds(2 * (attempt + 1));
+                    // Give the gate back while VRChat's own retry delay runs. Holding it
+                    // through the sleep made one throttled read block every other section.
+                    gate.Release();
+                    gateHeld = false;
                     await Task.Delay(backoff, cancellationToken);
+                    await gate.WaitAsync(cancellationToken);
+                    gateHeld = true;
                     continue;
                 }
 
@@ -4254,7 +4303,10 @@ public sealed class VrcApiClient : IDisposable
         }
         finally
         {
-            gate.Release();
+            if (gateHeld)
+            {
+                gate.Release();
+            }
         }
     }
 

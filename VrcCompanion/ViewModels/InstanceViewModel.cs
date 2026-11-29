@@ -52,6 +52,8 @@ public sealed class InstanceViewModel : ViewModelBase
     private string _lastLogSignature = string.Empty;
     private int _lastActivityRevision = -1;
     private bool _isActive;
+    private readonly DispatcherTimer _profileTimer;
+    private bool _profilePassRunning;
 
     public InstanceViewModel(VrcApiClient api, ImageLoader images)
         : this(api, images, new VrChatLogPlayerService())
@@ -76,6 +78,15 @@ public sealed class InstanceViewModel : ViewModelBase
             Interval = TimeSpan.FromSeconds(1)
         };
         _logTimer.Tick += (_, _) => PollLogForChanges();
+        // The roster fills in small background batches after the first page of rows is
+        // hydrated. One batch per tick keeps the shared request gate free for whatever the
+        // reader is doing; the timer stops the moment every row has answered or the tab
+        // leaves the screen.
+        _profileTimer = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = ProfileBatchInterval
+        };
+        _profileTimer.Tick += (_, _) => RunProfileBatch();
         // Avatar rows draw the person's own picture, the same one the Activity page's
         // switch rows draw, taken from the roster this page already holds.
         ActivityFeed.SetPersonImageResolver(
@@ -89,10 +100,14 @@ public sealed class InstanceViewModel : ViewModelBase
         if (active)
         {
             _logTimer.Start();
+            // A roster that was partly hydrated before the tab was last left continues
+            // where it stopped instead of waiting for the next join or leave.
+            QueueProfileBatch();
         }
         else
         {
             _logTimer.Stop();
+            _profileTimer.Stop();
         }
     }
 
@@ -554,6 +569,7 @@ public sealed class InstanceViewModel : ViewModelBase
         _loadCancellation = cancellation;
         var token = cancellation.Token;
         var version = ++_loadVersion;
+        _profileTimer.Stop();
 
         _lastCurrentUser = currentUser;
         _lastFriends = friends.ToList();
@@ -667,6 +683,7 @@ public sealed class InstanceViewModel : ViewModelBase
     public void Reset()
     {
         _logTimer.Stop();
+        _profileTimer.Stop();
         _isActive = false;
         _loadCancellation?.Cancel();
         _loadCancellation?.Dispose();
@@ -696,7 +713,11 @@ public sealed class InstanceViewModel : ViewModelBase
         OnAllPropertiesChanged();
     }
 
-    public void Dispose() => _logTimer.Stop();
+    public void Dispose()
+    {
+        _logTimer.Stop();
+        _profileTimer.Stop();
+    }
 
     /// <summary>Refreshes existing rows when the shared friend list arrives.</summary>
     public void ApplyFriends(IReadOnlyList<FriendItem> friends)
@@ -996,9 +1017,9 @@ public sealed class InstanceViewModel : ViewModelBase
             .GroupBy(user => user.Id)
             .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
         var knownProfiles = _players
-            .Where(player => player.User is not null && !string.IsNullOrWhiteSpace(player.UserId))
+            .Where(player => !string.IsNullOrWhiteSpace(player.UserId))
             .GroupBy(player => player.UserId, StringComparer.Ordinal)
-            .ToDictionary(group => group.Key, group => group.First().User!, StringComparer.Ordinal);
+            .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
 
         var result = new List<InstancePlayerItem>();
         var byId = new Dictionary<string, InstancePlayerItem>(StringComparer.Ordinal);
@@ -1022,7 +1043,8 @@ public sealed class InstanceViewModel : ViewModelBase
             // Rebuilding the roster must not throw away a profile that was
             // already resolved. Log-only rows carry no username/avatar, so keep
             // the richer existing user for those.
-            var effective = knownProfiles.TryGetValue(user.Id, out var known) &&
+            knownProfiles.TryGetValue(user.Id, out var previousRow);
+            var effective = previousRow?.User is { } known &&
                             string.IsNullOrWhiteSpace(user.Username) &&
                             !string.IsNullOrWhiteSpace(known.Username)
                 ? known
@@ -1032,6 +1054,7 @@ public sealed class InstanceViewModel : ViewModelBase
                 isFriend,
                 isSelf,
                 isBlocked: logBlockedNames.Contains(user.DisplayName));
+            item.CopyPresentationAttemptsFrom(previousRow);
             byId[user.Id] = item;
             result.Add(item);
             names.Add(item.DisplayName);
@@ -1058,12 +1081,23 @@ public sealed class InstanceViewModel : ViewModelBase
                     }
                     else if (!byId.ContainsKey(logPlayer.UserId))
                     {
-                        var item = new InstancePlayerItem(
-                            logPlayer.UserId,
-                            logPlayer.DisplayName,
-                            isFriend: false,
-                            isSelf: string.Equals(logPlayer.UserId, currentId, StringComparison.Ordinal),
-                            isBlocked: logBlockedNames.Contains(logPlayer.DisplayName));
+                        knownProfiles.TryGetValue(logPlayer.UserId, out var previousRow);
+                        // A row the app already hydrated keeps its profile and picture
+                        // across a join or leave. Rebuilding it from the log alone used to
+                        // blank every resolved player and spend the requests again.
+                        var item = previousRow?.User is { } known
+                            ? new InstancePlayerItem(
+                                known,
+                                isFriend: friendIds.Contains(logPlayer.UserId) || known.IsFriend,
+                                isSelf: string.Equals(logPlayer.UserId, currentId, StringComparison.Ordinal),
+                                isBlocked: logBlockedNames.Contains(logPlayer.DisplayName))
+                            : new InstancePlayerItem(
+                                logPlayer.UserId,
+                                logPlayer.DisplayName,
+                                isFriend: false,
+                                isSelf: string.Equals(logPlayer.UserId, currentId, StringComparison.Ordinal),
+                                isBlocked: logBlockedNames.Contains(logPlayer.DisplayName));
+                        item.CopyPresentationAttemptsFrom(previousRow);
                         byId[logPlayer.UserId] = item;
                         result.Add(item);
                         names.Add(item.DisplayName);
@@ -1364,26 +1398,80 @@ public sealed class InstanceViewModel : ViewModelBase
         _ = ResolvePlayerProfilesAsync(players, _loadVersion, cancellation.Token);
     }
 
+    /// <summary>
+    /// The pause between roster batches. Long enough that a burst of six reads has finished
+    /// and the shared gate has drained before the next six are queued.
+    /// </summary>
+    private static readonly TimeSpan ProfileBatchInterval = TimeSpan.FromMilliseconds(900);
+
+    /// <summary>
+    /// Rows still worth a read: a record that has never answered, or a picture that is still
+    /// missing and whose heavier profile read has not been tried. The flags live on the row,
+    /// so a batch chain cannot ask the same row twice, and a row that failed is not retried
+    /// on every tick.
+    /// </summary>
+    private static bool NeedsProfile(InstancePlayerItem player)
+        => !string.IsNullOrWhiteSpace(player.UserId) &&
+           ((!player.HasProfile && !player.ProfileAttempted) ||
+            (player.HasProfile &&
+             string.IsNullOrWhiteSpace(player.AvatarUrl) &&
+             !player.ProfilePictureAttempted));
+
+    /// <summary>
+    /// Starts the next batch only while this page is on screen and something is still
+    /// unresolved. Nothing else schedules it.
+    /// </summary>
+    private void QueueProfileBatch()
+    {
+        if (!_isActive ||
+            _profilePassRunning ||
+            _profileTimer.IsEnabled ||
+            _loadCancellation is null ||
+            _players.Count == 0 ||
+            !_players.Any(NeedsProfile))
+        {
+            return;
+        }
+
+        _profileTimer.Start();
+    }
+
+    private void RunProfileBatch()
+    {
+        _profileTimer.Stop();
+        if (!_isActive || _profilePassRunning || _lastCurrentUser is null)
+        {
+            return;
+        }
+
+        if (_loadCancellation is not { IsCancellationRequested: false } cancellation)
+        {
+            return;
+        }
+
+        _ = ResolvePlayerProfilesAsync(_players.ToList(), _loadVersion, cancellation.Token);
+    }
+
     private async Task ResolvePlayerProfilesAsync(
         IReadOnlyList<InstancePlayerItem> players,
         int version,
         CancellationToken cancellationToken)
     {
-        var unresolved = players
-            .Where(player => !string.IsNullOrWhiteSpace(player.UserId) &&
-                             (!player.HasProfile || string.IsNullOrWhiteSpace(player.AvatarUrl)))
-            .ToList();
+        var unresolved = players.Where(NeedsProfile).ToList();
         if (unresolved.Count == 0)
         {
             IsResolvingProfiles = false;
+            _profileTimer.Stop();
             return;
         }
 
         // One player record is one request, and every request is queued with the world, friend
         // and instance reads. A 27-player instance used to spend tens of seconds filling every
-        // row before anything else could run. The first rows are hydrated now and the rest on
-        // the next roster refresh, which is what keeps the instance itself responsive.
-        const int ProfilesPerPass = 8;
+        // row before anything else could run. A small batch is hydrated now and the next one
+        // follows on its own while this page is open, so the remaining players fill in without
+        // holding up the instance, the world list or the reader's next click.
+        const int ProfilesPerPass = 6;
+        _profilePassRunning = true;
         IsResolvingProfiles = true;
         try
         {
@@ -1422,6 +1510,8 @@ public sealed class InstanceViewModel : ViewModelBase
                         }
                     }
 
+                    player.MarkProfilePictureAttempted();
+
                     if (!player.HasProfile)
                     {
                         player.MarkProfileAttempted();
@@ -1440,9 +1530,21 @@ public sealed class InstanceViewModel : ViewModelBase
         }
         finally
         {
+            _profilePassRunning = false;
             if (version == _loadVersion)
             {
-                IsResolvingProfiles = false;
+                // Another batch follows while this page is open and rows still have
+                // something to learn; otherwise the timer stays stopped.
+                var remaining = _players.Any(NeedsProfile);
+                IsResolvingProfiles = remaining && _isActive;
+                if (IsResolvingProfiles)
+                {
+                    _profileTimer.Start();
+                }
+                else
+                {
+                    _profileTimer.Stop();
+                }
             }
         }
     }
@@ -1633,6 +1735,7 @@ public sealed class InstancePlayerItem : ViewModelBase
     private bool _isBlocked;
     private bool _fromLog;
     private bool _profileAttempted;
+    private bool _profilePictureAttempted;
 
     public InstancePlayerItem(
         VrcUser user,
@@ -2089,6 +2192,29 @@ public sealed class InstancePlayerItem : ViewModelBase
     {
         _profileAttempted = true;
         OnAllPropertiesChanged();
+    }
+
+    /// <summary>True once the record read has been tried for this row.</summary>
+    public bool ProfileAttempted => _profileAttempted;
+
+    /// <summary>True once the heavier profile read has been tried for this row's picture.</summary>
+    public bool ProfilePictureAttempted => _profilePictureAttempted;
+
+    public void MarkProfilePictureAttempted() => _profilePictureAttempted = true;
+
+    /// <summary>
+    /// Carries the per-row attempt flags onto the row a roster rebuild creates, so a player
+    /// whose picture VRChat would not return is not asked for it again on every join or
+    /// leave.
+    /// </summary>
+    internal void CopyPresentationAttemptsFrom(InstancePlayerItem? previous)
+    {
+        if (previous is null)
+        {
+            return;
+        }
+
+        _profilePictureAttempted |= previous._profilePictureAttempted;
     }
 
     private static string PlatformName(string? value)

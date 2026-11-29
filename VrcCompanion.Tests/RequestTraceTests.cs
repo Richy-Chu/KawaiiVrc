@@ -1,3 +1,11 @@
+using System;
+using System.Collections.Generic;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using VrcCompanion.Models;
 using VrcCompanion.Services;
 using Xunit;
 
@@ -46,6 +54,75 @@ public sealed class RequestTraceTests
         finally
         {
             RequestTrace.ResetForTests();
+        }
+    }
+
+    [Fact]
+    public void TheSessionNamesTheEndpointWhoseSingleRequestTookLongest()
+    {
+        RequestTrace.ResetForTests();
+        try
+        {
+            RequestTrace.Record("api", "GET", "users/usr_1", 200, TimeSpan.Zero, TimeSpan.FromMilliseconds(120));
+            RequestTrace.Record("api", "GET", "users/usr_2", 200, TimeSpan.Zero, TimeSpan.FromMilliseconds(180));
+            RequestTrace.Record("api", "GET", "profile/usr_2?withGroupsAndWorlds=true", 200, TimeSpan.Zero, TimeSpan.FromMilliseconds(2400));
+            RequestTrace.Record("api", "GET", "avatars?n=50&search=misu", 429, TimeSpan.Zero, TimeSpan.FromMilliseconds(6200), throttled: true);
+
+            var slowest = RequestTrace.Slowest(2);
+
+            // The single worst request, not the busiest endpoint: a 6.2 s read held the app
+            // far longer than two 120 ms ones.
+            Assert.Equal("api GET avatars", slowest[0].Endpoint);
+            Assert.Equal(6200, slowest[0].Max.TotalMilliseconds, 0);
+            Assert.Equal(1, slowest[0].Failed);
+            Assert.Equal("api GET profile", slowest[1].Endpoint);
+
+            var summary = RequestTrace.SessionSummary();
+            Assert.Contains("4 request(s)", summary);
+            Assert.Contains("1 failed", summary);
+        }
+        finally
+        {
+            RequestTrace.ResetForTests();
+        }
+    }
+
+    [Fact]
+    public async Task AThrottledAvatarSearchIsAskedOnceAndThenParked()
+    {
+        using var handler = new ThrottledSearchHandler();
+        using var api = new VrcApiClient(null, handler);
+
+        var refused = await Assert.ThrowsAsync<VrcApiException>(
+            () => api.SearchAvatarsAsync(new AvatarFilter { SearchTerm = "misu" }));
+        Assert.Equal(429, refused.StatusCode);
+
+        // One attempt, no two-second and four-second retries holding the shared gate.
+        Assert.Equal(1, handler.Requests);
+
+        var parked = await api.SearchAvatarsAsync(new AvatarFilter { SearchTerm = "fnd" });
+        Assert.Empty(parked.Avatars);
+        Assert.Equal(1, handler.Requests);
+    }
+
+    private sealed class ThrottledSearchHandler : HttpMessageHandler
+    {
+        private int _requests;
+
+        public int Requests => Volatile.Read(ref _requests);
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _requests);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+            {
+                Content = new StringContent(
+                    "{\"error\":{\"message\":\"Too Fast\",\"status_code\":429}}",
+                    Encoding.UTF8,
+                    "application/json")
+            });
         }
     }
 }

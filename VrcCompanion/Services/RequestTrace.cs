@@ -32,6 +32,15 @@ internal static class RequestTrace
     private static int _windowThrottled;
     private static TimeSpan _windowWaited;
 
+    // The whole session, for the Settings page. The window above answers "what just
+    // happened"; these answer "what has this app been doing", which is what a reader who
+    // says "it is slow" is asking about.
+    private static readonly Dictionary<string, Counter> SessionCounters = new(StringComparer.Ordinal);
+    private static DateTimeOffset _sessionStart = DateTimeOffset.UtcNow;
+    private static int _sessionRequests;
+    private static int _sessionFailed;
+    private static TimeSpan _sessionQueued;
+
     public static string FilePath => UserDataPaths.Combine(FileName);
 
     /// <summary>
@@ -53,6 +62,7 @@ internal static class RequestTrace
         {
             var group = source + " " + method + " " + Group(path);
             var slow = elapsed >= SlowRequest;
+            var failed = status == 0 || status >= 400;
             string? summary = null;
 
             lock (Gate)
@@ -72,10 +82,32 @@ internal static class RequestTrace
 
                 _windowRequests++;
                 _windowWaited += waited;
-                if (status == 0 || status >= 400)
+                if (failed)
                 {
                     _windowFailed++;
                 }
+
+                if (!SessionCounters.TryGetValue(group, out var sessionCounter))
+                {
+                    sessionCounter = new Counter();
+                    SessionCounters[group] = sessionCounter;
+                }
+
+                sessionCounter.Count++;
+                sessionCounter.Total += elapsed;
+                if (elapsed > sessionCounter.Max)
+                {
+                    sessionCounter.Max = elapsed;
+                }
+
+                if (failed)
+                {
+                    sessionCounter.Failed++;
+                    _sessionFailed++;
+                }
+
+                _sessionRequests++;
+                _sessionQueued += waited;
 
                 if (throttled)
                 {
@@ -115,16 +147,77 @@ internal static class RequestTrace
         }
     }
 
+    /// <summary>One endpoint's numbers for the whole session, for the Settings page.</summary>
+    internal readonly record struct EndpointStat(
+        string Endpoint,
+        int Count,
+        int Failed,
+        TimeSpan Average,
+        TimeSpan Max);
+
+    /// <summary>
+    /// The endpoints whose single slowest request took longest. A request that sat ten
+    /// seconds is what makes a page feel stuck, so it is ranked above one that answered
+    /// quickly many times.
+    /// </summary>
+    internal static IReadOnlyList<EndpointStat> Slowest(int count = 8)
+    {
+        lock (Gate)
+        {
+            return SessionCounters
+                .OrderByDescending(pair => pair.Value.Max)
+                .ThenByDescending(pair => pair.Value.Count)
+                .Take(Math.Max(1, count))
+                .Select(pair => new EndpointStat(
+                    pair.Key,
+                    pair.Value.Count,
+                    pair.Value.Failed,
+                    pair.Value.Count == 0
+                        ? TimeSpan.Zero
+                        : TimeSpan.FromTicks(pair.Value.Total.Ticks / pair.Value.Count),
+                    pair.Value.Max))
+                .ToList();
+        }
+    }
+
+    /// <summary>Whole-session totals as one short line for the Settings page.</summary>
+    internal static string SessionSummary()
+    {
+        lock (Gate)
+        {
+            var text = new StringBuilder()
+                .Append(_sessionRequests.ToString("N0"))
+                .Append(" request(s) since ")
+                .Append(_sessionStart.ToLocalTime().ToString("HH:mm"));
+            if (_sessionFailed > 0)
+            {
+                text.Append(", ").Append(_sessionFailed).Append(" failed");
+            }
+
+            if (_sessionQueued > TimeSpan.Zero)
+            {
+                text.Append(", ").Append(_sessionQueued.TotalSeconds.ToString("0.0")).Append("s queued");
+            }
+
+            return text.ToString();
+        }
+    }
+
     internal static void ResetForTests()
     {
         lock (Gate)
         {
             Counters.Clear();
+            SessionCounters.Clear();
             _windowStart = DateTimeOffset.UtcNow;
             _windowRequests = 0;
             _windowFailed = 0;
             _windowThrottled = 0;
             _windowWaited = TimeSpan.Zero;
+            _sessionStart = DateTimeOffset.UtcNow;
+            _sessionRequests = 0;
+            _sessionFailed = 0;
+            _sessionQueued = TimeSpan.Zero;
         }
     }
 
@@ -233,6 +326,7 @@ internal static class RequestTrace
     private sealed class Counter
     {
         public int Count;
+        public int Failed;
         public TimeSpan Total;
         public TimeSpan Max;
     }

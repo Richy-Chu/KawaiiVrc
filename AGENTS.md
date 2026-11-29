@@ -6,13 +6,13 @@ KawaiiVrc is a WPF app (`VrcCompanion/`, net8.0-windows10.0.19041.0) with its xu
     dotnet build VrcCompanion.Tests/VrcCompanion.Tests.csproj -c Release -v q --nologo
     dotnet test VrcCompanion.Tests/VrcCompanion.Tests.csproj -c Release --no-build --nologo
 
-A full run is 1173 tests and takes about 5 minutes. CI builds with SDK 8, while a
+A full run is 1176 tests and takes about 5 minutes. CI builds with SDK 8, while a
 newer SDK may be the local default: to check SDK 8 compatibility, write a `global.json` with
 `{"sdk":{"version":"8.0.427","rollForward":"latestPatch"}}`, build, then delete it.
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.177**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.178**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -128,6 +128,40 @@ file inline and never freed it.
 
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
+
+### What 1.0.178 changed
+
+- **The instance roster finishes filling in the background.** 1.0.177 capped hydration at eight players
+  per refresh and left the rest until the next one, so a 27-player instance kept most rows on the
+  generic person icon. `InstanceViewModel` now runs `ProfilesPerPass` = 6 and schedules the next batch
+  itself with `_profileTimer` (900 ms, `ProfileBatchInterval`), only while the page is active. `NeedsProfile`
+  is the filter, and `InstancePlayerItem.ProfileAttempted`/`ProfilePictureAttempted` mean a row is asked
+  at most once per roster. `SetActive(true)` resumes a partly filled roster. **Do not remove the attempt
+  flags:** without them a row whose record returns nothing is re-read on every tick.
+- **A rebuild keeps what a row already knows.** `BuildPlayers` created a fresh `InstancePlayerItem` for
+  every log-only player, so each join or leave (the log poll rebuilds the roster) blanked every resolved
+  profile and picture and spent the reads again. `knownProfiles` now carries the previous rows and the
+  log-only branch and `AddUser` construct from their user, with `CopyPresentationAttemptsFrom` carrying the
+  picture attempt. `AJoinKeepsAHydratedLogPlayerWithoutReadingThemAgain` pins it.
+- **A 429 no longer holds the request gate.** `requests.log` from the running app showed VRChat answering
+  `avatars?...&search=...&marketplace=all` with 429 repeatedly; each search was retried twice (2 s + 4 s)
+  while holding `_requestGate`, and other requests were logged with `wait=169498ms`. `SendApiAsync` now
+  releases the gate for the backoff and re-acquires it (`gateHeld`), so a throttled endpoint cannot block
+  worlds, players or the instance.
+- **Avatar search throttling is a cooldown, not a queue.** `SearchAvatarsAsync` sends one attempt
+  (`retryOnRateLimit: false`); an exception with 429 sets `_avatarSearchCooldownUntil` (60 s) and rethrows,
+  and any search inside the cooldown returns an empty `AvatarSearchResult` without a request. This is what
+  keeps a page of name lookups from rebuilding the queue that made every section slow. It can only make
+  `SearchAvatarsAsync` answer with fewer rows, never change an accepted record; leave it in place.
+- **The request counts are in the app.** Settings → Advanced → **Requests** shows
+  `RequestStatsViewModel`'s session totals (`RequestTrace.SessionSummary`), the current window
+  (`Snapshot`) and `RequestTrace.Slowest(8)` (ordered by single worst request). The view model only ticks
+  while `SelectedSection.Key == "settings"` (`RequestStats.SetActive`). The file log is unchanged.
+- **Tests: 1176.** `RequestTraceTests` adds `TheSessionNamesTheEndpointWhoseSingleRequestTookLongest` and
+  `AThrottledAvatarSearchIsAskedOnceAndThenParked`; `InstanceTests` adds
+  `AJoinKeepsAHydratedLogPlayerWithoutReadingThemAgain`. A test that drives `RefreshRosterFromLogAsync` must
+  run under `WpfTestHost.RunAsync`, not `RunOnSta`: that method's `Task.Run` poll resumes on the pool and its
+  collection updates need the dispatcher thread.
 
 ### What 1.0.177 changed
 

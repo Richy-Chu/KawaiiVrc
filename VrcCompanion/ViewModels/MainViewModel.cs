@@ -296,6 +296,9 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     /// <summary>The in-app updater. Silent unless a release is actually available.</summary>
     public UpdateViewModel UpdateViewModel { get; }
 
+    /// <summary>How many requests this session has made, and which endpoints are slow.</summary>
+    public RequestStatsViewModel RequestStats { get; }
+
     public MultiAccountViewModel? MultiAccountViewModel
     {
         get => _multiAccountViewModel;
@@ -429,6 +432,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         // into the file itself, which is most of this library.
         MediaViewModel.PhotoWorldLookup = Vrcx0PhotoCache.Lookup;
         UpdateViewModel = new UpdateViewModel();
+        RequestStats = new RequestStatsViewModel();
         ChatboxViewModel = chatboxViewModel ?? new ChatboxViewModel();
         CreatorResourcesViewModel = new CreatorResourcesViewModel();
         BraveBrowserViewModel = new BraveBrowserViewModel();
@@ -971,6 +975,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
 
             // Log polling is only useful while the popup is on screen.
             InstanceViewModel?.SetActive(value.Key == "instance");
+            RequestStats.SetActive(value.Key == "settings");
 
             // The Worlds tab follows joins and leaves without a search while it is shown.
             if (value.Key == "worlds")
