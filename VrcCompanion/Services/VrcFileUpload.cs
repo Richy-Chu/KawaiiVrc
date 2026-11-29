@@ -28,6 +28,13 @@ public static class VrcFileUpload
     /// <summary>The Unity version a bundle built for the current SDK reports.</summary>
     public const string DefaultUnityVersion = "2022.3.22f1";
 
+    /// <summary>Whether a platform string names the PC build VRChat calls standalonewindows.</summary>
+    public static bool IsPcPlatform(string? platform) => platform?.Trim().ToLowerInvariant() switch
+    {
+        "standalonewindows" or "standalonewindows64" or "windows" or "pc" => true,
+        _ => false
+    };
+
     public static string MimeTypeFor(string extension) => extension.ToLowerInvariant() switch
     {
         ".vrca" => "application/x-avatar",
@@ -220,6 +227,49 @@ public static class VrcFileUpload
 
             base.Dispose(disposing);
         }
+    }
+
+    /// <summary>
+    /// Reads the file id and version out of an avatar's asset URL, which VRChat writes
+    /// as <c>.../api/1/file/file_…/1/file</c>. A backup downloads the bundle through
+    /// those two values.
+    /// </summary>
+    public static bool TryParseFileUrl(string? assetUrl, out string fileId, out int version)
+    {
+        fileId = string.Empty;
+        version = 0;
+        if (string.IsNullOrWhiteSpace(assetUrl))
+        {
+            return false;
+        }
+
+        var marker = assetUrl.IndexOf("/file/", StringComparison.OrdinalIgnoreCase);
+        if (marker < 0)
+        {
+            return false;
+        }
+
+        var rest = assetUrl[(marker + "/file/".Length)..];
+        var query = rest.IndexOfAny(new[] { '?', '#' });
+        if (query >= 0)
+        {
+            rest = rest[..query];
+        }
+
+        var pieces = rest.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (pieces.Length < 2 || !pieces[0].StartsWith("file_", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (!int.TryParse(pieces[1], out var parsed) || parsed < 1)
+        {
+            return false;
+        }
+
+        fileId = pieces[0];
+        version = parsed;
+        return true;
     }
 
     /// <summary>The file name VRChat shows for a bundle record.</summary>

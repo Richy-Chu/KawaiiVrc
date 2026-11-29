@@ -29,6 +29,34 @@ public sealed class UploadedAvatarSnapshot
     [JsonPropertyName("reuploaded")]
     public bool Reuploaded { get; set; }
 
+    /// <summary>
+    /// The avatar's own bundle, saved beside the picture. With this on disk a restore
+    /// needs nothing else: it is what VRChat's upload creates an avatar from.
+    /// </summary>
+    [JsonPropertyName("bundleFile")]
+    public string BundleFile { get; set; } = string.Empty;
+
+    [JsonPropertyName("bundleBytes")]
+    public long BundleBytes { get; set; }
+
+    [JsonPropertyName("bundlePlatform")]
+    public string BundlePlatform { get; set; } = string.Empty;
+
+    [JsonPropertyName("unityVersion")]
+    public string UnityVersion { get; set; } = string.Empty;
+
+    /// <summary>The absolute path of <see cref="BundleFile"/>; filled on load, never saved.</summary>
+    [JsonIgnore]
+    public string BundlePath { get; set; } = string.Empty;
+
+    [JsonIgnore]
+    public bool HasBundle => !string.IsNullOrWhiteSpace(BundlePath) && File.Exists(BundlePath);
+
+    [JsonIgnore]
+    public string BundleText => HasBundle
+        ? $"{(string.IsNullOrWhiteSpace(BundlePlatform) ? "PC" : BundlePlatform)} bundle · {BundleBytes / (1024d * 1024d):N1} MB"
+        : "No bundle saved";
+
     [JsonIgnore]
     public string Title => string.IsNullOrWhiteSpace(Name) ? Id : Name;
 
@@ -96,7 +124,19 @@ public static class AvatarBackupService
                 return null;
             }
 
-            return JsonSerializer.Deserialize<UploadedAvatarBackup>(File.ReadAllText(file));
+            var backup = JsonSerializer.Deserialize<UploadedAvatarBackup>(File.ReadAllText(file));
+            if (backup is not null)
+            {
+                var folder = FolderFor(backup.AccountId);
+                foreach (var entry in backup.Avatars)
+                {
+                    entry.BundlePath = string.IsNullOrWhiteSpace(entry.BundleFile)
+                        ? string.Empty
+                        : Path.Combine(folder, entry.BundleFile);
+                }
+            }
+
+            return backup;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
@@ -140,8 +180,17 @@ public static class AvatarBackupService
                 Name = avatar.DisplayName,
                 AuthorName = avatar.AuthorName,
                 ReleaseStatus = avatar.ReleaseStatus,
-                Reuploaded = previous.TryGetValue(avatar.Id, out var old) && old.Reuploaded
+                Reuploaded = previous.TryGetValue(avatar.Id, out var old) && old.Reuploaded,
+                // A bundle already saved stays saved: re-downloading it would cost the
+                // whole file for nothing.
+                BundleFile = old?.BundleFile ?? string.Empty,
+                BundleBytes = old?.BundleBytes ?? 0,
+                BundlePlatform = old?.BundlePlatform ?? string.Empty,
+                UnityVersion = old?.UnityVersion ?? string.Empty
             };
+            entry.BundlePath = string.IsNullOrWhiteSpace(entry.BundleFile)
+                ? string.Empty
+                : Path.Combine(folder, entry.BundleFile);
 
             var url = string.IsNullOrWhiteSpace(avatar.DisplayImageUrl)
                 ? avatar.ThumbnailImageUrl
@@ -156,6 +205,37 @@ public static class AvatarBackupService
         progress?.Invoke(avatars.Count, avatars.Count);
         WriteIndex(backup);
         return backup;
+    }
+
+    /// <summary>Where one avatar's bundle is kept: a name that sorts beside its picture.</summary>
+    public static string BundlePathFor(string accountId, string avatarId, string platform = "standalonewindows")
+    {
+        var safePlatform = string.IsNullOrWhiteSpace(platform) ? "standalonewindows" : platform.Trim().ToLowerInvariant();
+        return Path.Combine(FolderFor(accountId), $"{SafeFolderName(avatarId)}-{safePlatform}.vrca");
+    }
+
+    /// <summary>Records a bundle that was just downloaded (or imported) for one avatar.</summary>
+    public static bool SetBundle(
+        UploadedAvatarBackup backup,
+        string avatarId,
+        string bundlePath,
+        string platform,
+        string unityVersion)
+    {
+        var entry = backup.Avatars.FirstOrDefault(item =>
+            string.Equals(item.Id, avatarId, StringComparison.Ordinal));
+        if (entry is null)
+        {
+            return false;
+        }
+
+        entry.BundleFile = Path.GetFileName(bundlePath);
+        entry.BundlePath = bundlePath;
+        entry.BundleBytes = File.Exists(bundlePath) ? new FileInfo(bundlePath).Length : 0;
+        entry.BundlePlatform = platform;
+        entry.UnityVersion = unityVersion;
+        WriteIndex(backup);
+        return true;
     }
 
     public static bool SetReuploaded(UploadedAvatarBackup backup, string avatarId, bool reuploaded)

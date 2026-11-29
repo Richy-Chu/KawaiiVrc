@@ -234,6 +234,89 @@ public sealed class AvatarBundleUploadTests
     }
 
     [Fact]
+    public void AnAssetUrlNamesTheFileAndVersionToDownload()
+    {
+        Assert.True(VrcFileUpload.TryParseFileUrl(
+            "https://api.vrchat.cloud/api/1/file/file_ce35d830-e20a-4df0-a6d4-5aaef4508044/3/file",
+            out var fileId,
+            out var version));
+        Assert.Equal("file_ce35d830-e20a-4df0-a6d4-5aaef4508044", fileId);
+        Assert.Equal(3, version);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("https://files.vrchat.cloud/avatar.vrca")]
+    [InlineData("https://api.vrchat.cloud/api/1/file/file_abc")]
+    [InlineData("https://api.vrchat.cloud/api/1/file/notafile/1/file")]
+    [InlineData("https://api.vrchat.cloud/api/1/file/file_abc/0/file")]
+    public void AnUnreadableAssetUrlIsRefused(string url)
+    {
+        Assert.False(VrcFileUpload.TryParseFileUrl(url, out _, out _));
+    }
+
+    [Fact]
+    public void ThePcPlatformSpellingsAreRecognised()
+    {
+        Assert.True(VrcFileUpload.IsPcPlatform("standalonewindows"));
+        Assert.True(VrcFileUpload.IsPcPlatform(" PC "));
+        Assert.False(VrcFileUpload.IsPcPlatform("android"));
+        Assert.False(VrcFileUpload.IsPcPlatform(null));
+    }
+
+    [Fact]
+    public void AnAvatarRecordCarriesItsBundlesAssetUrl()
+    {
+        const string json = """
+        {
+          "id": "avtr_test",
+          "name": "Neko",
+          "unityPackages": [
+            {
+              "platform": "standalonewindows",
+              "unityVersion": "2022.3.22f1",
+              "assetVersion": 2,
+              "assetUrl": "https://api.vrchat.cloud/api/1/file/file_x/2/file"
+            },
+            { "platform": "android", "variant": "impostor" }
+          ]
+        }
+        """;
+
+        var avatar = System.Text.Json.JsonSerializer.Deserialize<VrcCompanion.Models.Avatar>(json)!;
+        var package = avatar.UnityPackages.First(item => !item.IsImpostor);
+
+        Assert.Equal("standalonewindows", package.Platform);
+        Assert.Equal("2022.3.22f1", package.UnityVersion);
+        Assert.Equal(2, package.AssetVersion);
+        Assert.Equal("https://api.vrchat.cloud/api/1/file/file_x/2/file", package.AssetUrl);
+    }
+
+    [Fact]
+    public void ABackupKeepsTheBundleItDownloaded()
+    {
+        var backup = new UploadedAvatarBackup { AccountId = "usr_test" };
+        backup.Avatars.Add(new UploadedAvatarSnapshot
+        {
+            Id = "avtr_test",
+            Name = "Neko",
+            BundleFile = "avtr_test-standalonewindows.vrca",
+            BundleBytes = 92_000_000,
+            BundlePlatform = "PC",
+            UnityVersion = "2022.3.22f1"
+        });
+
+        var json = System.Text.Json.JsonSerializer.Serialize(backup);
+        var roundTrip = System.Text.Json.JsonSerializer.Deserialize<UploadedAvatarBackup>(json)!;
+        var entry = roundTrip.Avatars.Single();
+
+        Assert.Equal("avtr_test-standalonewindows.vrca", entry.BundleFile);
+        Assert.Equal(92_000_000, entry.BundleBytes);
+        Assert.Equal("PC", entry.BundlePlatform);
+        Assert.DoesNotContain("BundlePath", json);
+    }
+
+    [Fact]
     public void AThumbnailIsSignedLikeAnyOtherFile()
     {
         // The image path computes the same two digests the bundle does.

@@ -2963,7 +2963,7 @@
                                     <!-- The lists a reinstall loses that the data zip does not hold: friends,
                                          avatar metadata, and the uploaded avatars with their pictures. -->
                                     <TextBlock Text="Also back up" Style="{StaticResource FieldLabel}" Margin="0,14,0,0" />
-                                    <TextBlock Text="Friends and avatar lists as JSON; uploaded avatars are saved as their name and picture in a folder. The helper below puts favourites and pictures back, and publishes a saved .vrca as a new avatar on whichever account is signed in."
+                                    <TextBlock Text="Friends and avatar lists as JSON. Uploaded avatars are saved with their picture and their own .vrca bundle, so the helper below can put them back - pictures, favourites, or the whole avatar - on whichever account is signed in."
                                                Style="{StaticResource MutedText}"
                                                TextWrapping="Wrap"
                                                Margin="0,3,0,8" />
@@ -2983,6 +2983,10 @@
                                         <Button Style="{StaticResource SecondaryButton}"
                                                 Content="Restore favourite avatars"
                                                 Command="{Binding RestoreFavoritesCommand}"
+                                                Margin="0,0,8,8" />
+                                        <Button Style="{StaticResource SecondaryButton}"
+                                                Content="Restore all saved avatars"
+                                                Command="{Binding RestoreAllBundlesCommand}"
                                                 Margin="0,0,8,8" />
                                         <Button x:Name="ReuploadButton"
                                                 Style="{StaticResource PrimaryButton}"
@@ -3166,11 +3170,20 @@
                                                                     Padding="0,10,0,0">
                                                                 <StackPanel>
                                                                     <TextBlock Text="Restore the 3D avatar itself" Style="{StaticResource FieldLabel}" />
-                                                                    <TextBlock Text="Pick the .vrca your Unity project built for this avatar, or the bundle you kept. It is uploaded to the account signed in here and becomes a new avatar with this name and picture. To restore onto another account, switch to it first."
+                                                                    <TextBlock Text="The bundle is uploaded to the account signed in here and becomes a new avatar with this name and picture; switch accounts first to restore onto another. A saved bundle is chosen automatically; otherwise save it below or pick a .vrca from your Unity project."
                                                                                Style="{StaticResource MutedText}"
                                                                                TextWrapping="Wrap"
                                                                                Margin="0,4,0,8" />
+                                                                    <TextBlock Text="{Binding CurrentReupload.BundleText}"
+                                                                               FontSize="10.5"
+                                                                               Foreground="{StaticResource AccentHoverBrush}"
+                                                                               TextWrapping="Wrap"
+                                                                               Margin="0,2,0,6" />
                                                                     <WrapPanel>
+                                                                        <Button Style="{StaticResource SecondaryButton}"
+                                                                                Content="Save this avatar's bundle"
+                                                                                Command="{Binding SaveCurrentBundleCommand}"
+                                                                                Margin="0,0,8,6" />
                                                                         <Button Style="{StaticResource SecondaryButton}"
                                                                                 Content="Choose .vrca…"
                                                                                 Command="{Binding ChooseReuploadBundleCommand}"

@@ -195,6 +195,8 @@ public sealed partial class MainViewModel
         ChooseReuploadBundleCommand = Track(new RelayCommand(ChooseReuploadBundle));
         UploadBundleAsAvatarCommand = Track(new AsyncRelayCommand(UploadBundleAsAvatarAsync, () => CanUploadBundle));
         CancelBundleUploadCommand = Track(new RelayCommand(CancelBundleUpload, () => IsBundleUploading));
+        SaveCurrentBundleCommand = Track(new AsyncRelayCommand(SaveCurrentBundleAsync, () => !IsBundleUploading && CurrentReupload is not null));
+        RestoreAllBundlesCommand = Track(new AsyncRelayCommand(RestoreAllBundlesAsync, () => !IsBundleUploading && !IsBusy));
         MarkReuploadedCommand = Track(new RelayCommand(MarkReuploaded, () => CurrentReupload is not null));
         CopyReuploadNameCommand = Track(new RelayCommand(CopyReuploadName, () => CurrentReupload is not null));
         OpenReuploadImageCommand = Track(new RelayCommand(OpenReuploadImage, () => !string.IsNullOrWhiteSpace(CurrentReupload?.ImagePath)));
@@ -2065,6 +2067,8 @@ public sealed partial class MainViewModel
                 OnPropertyChanged(nameof(HasPreviousReupload));
                 NextReuploadCommand.RaiseCanExecuteChanged();
                 PreviousReuploadCommand.RaiseCanExecuteChanged();
+                SaveCurrentBundleCommand.RaiseCanExecuteChanged();
+                SyncReuploadBundle();
                 MarkReuploadedCommand.RaiseCanExecuteChanged();
                 CopyReuploadNameCommand.RaiseCanExecuteChanged();
                 OpenReuploadImageCommand.RaiseCanExecuteChanged();
@@ -2105,7 +2109,7 @@ public sealed partial class MainViewModel
     /// popup is a checklist, not an automatic upload: it keeps the name and PNG for one
     /// avatar at a time and remembers which ones were put back on which account.
     /// </summary>
-    public string ReuploadNote => "Two ways back: the saved picture and name can be written onto an avatar this account already owns, and a .vrca bundle can be published as a brand-new avatar on whatever account is signed in - the same upload path the standalone uploaders use. Switching accounts and uploading the bundle is how an avatar is restored to any account.";
+    public string ReuploadNote => "The backup now keeps each avatar's own bundle beside its picture, so nothing has to come from Unity. Choose an avatar and press Upload as a new avatar: it is created on whichever account is signed in, with the saved name and picture. Restore all saved avatars does the whole list. If a bundle is missing, Save this avatar's bundle downloads it (VRChat only serves bundles this account owns) or choose a .vrca yourself.";
 
     /// <summary>The account's own avatars, as targets for a restored picture/name.</summary>
     public ObservableCollection<ReuploadTargetAvatar> ReuploadTargetAvatars { get; } = new();
@@ -2403,6 +2407,163 @@ public sealed partial class MainViewModel
         ReuploadBundleStatus = "Cancelling…";
     }
 
+    /// <summary>A saved bundle is the one thing a restore cannot invent, so it is chosen for the reader.</summary>
+    private void SyncReuploadBundle()
+    {
+        var item = CurrentReupload;
+        ReuploadBundlePath = item is not null && item.HasBundle ? item.BundlePath : string.Empty;
+    }
+
+    private static AvatarUnityPackage? PcBundleOf(Avatar avatar) =>
+        avatar.UnityPackages.FirstOrDefault(package =>
+            !package.IsImpostor &&
+            !string.Equals(package.ScanStatus, "failed", StringComparison.OrdinalIgnoreCase) &&
+            VrcFileUpload.IsPcPlatform(package.Platform) &&
+            !string.IsNullOrWhiteSpace(package.AssetUrl));
+
+    /// <summary>
+    /// Downloads this avatar's own bundle into the backup folder. VRChat serves it only
+    /// to the account that owns the avatar, which is why this is per avatar and says so
+    /// when it is refused.
+    /// </summary>
+    private async Task SaveCurrentBundleAsync()
+    {
+        var item = CurrentReupload;
+        if (item is null)
+        {
+            return;
+        }
+
+        if (_reuploadBackup is null)
+        {
+            ReuploadBundleStatus = "Open the helper from a saved account first.";
+            return;
+        }
+
+        IsBundleUploading = true;
+        ReuploadBundleStatus = "Reading the avatar record…";
+        try
+        {
+            var avatar = (AvatarViewModel?.LoadedLibrary ?? Array.Empty<Avatar>())
+                .FirstOrDefault(candidate => string.Equals(candidate.Id, item.Id, StringComparison.Ordinal));
+            avatar ??= await _api.GetAvatarAsync(item.Id).ConfigureAwait(true);
+
+            var package = avatar is null ? null : PcBundleOf(avatar);
+            if (avatar is null || package is null)
+            {
+                ReuploadBundleStatus = "VRChat did not report a PC bundle for this avatar.";
+                return;
+            }
+
+            ReuploadBundleStatus = "Downloading the bundle…";
+            var path = AvatarBackupService.BundlePathFor(
+                _reuploadBackup.AccountId,
+                item.Id,
+                string.IsNullOrWhiteSpace(package.Platform) ? VrcFileUpload.PcPlatform : package.Platform);
+            var bytes = await _api.DownloadAvatarBundleAsync(package.AssetUrl, path).ConfigureAwait(true);
+
+            AvatarBackupService.SetBundle(_reuploadBackup, item.Id, path, "PC", package.UnityVersion);
+            item.BundlePath = path;
+            item.BundleBytes = bytes;
+            item.BundlePlatform = "PC";
+            ReuploadBundlePath = path;
+            ReuploadBundleStatus = $"Saved the bundle ({bytes / (1024d * 1024d):N1} MB). Uploading it now takes one click.";
+        }
+        catch (VrcApiException ex)
+        {
+            ReuploadBundleStatus = ex.StatusCode switch
+            {
+                401 => "The session expired. Sign in again as the account that owns this avatar.",
+                403 or 404 => "VRChat only serves an avatar's bundle to the account that owns it.",
+                _ => $"The bundle was not saved ({ex.StatusCode}): {ex.Message}"
+            };
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidOperationException or TaskCanceledException)
+        {
+            ReuploadBundleStatus = "The bundle was not saved: " + ex.Message;
+        }
+        finally
+        {
+            IsBundleUploading = false;
+        }
+    }
+
+    /// <summary>
+    /// Restores every saved avatar that has a bundle in one run: each is uploaded to the
+    /// signed-in account as a new avatar with its saved name and picture.
+    /// </summary>
+    private async Task RestoreAllBundlesAsync()
+    {
+        if (_reuploadBackup is null)
+        {
+            BackupStatusText = "Run “Back up uploaded avatars” first: the bundles it saves are what this restores.";
+            return;
+        }
+
+        if (!ReuploadAccountMatches)
+        {
+            BackupStatusText = $"Switch to {ReuploadTarget?.DisplayName} first: avatars are created on the signed-in account.";
+            return;
+        }
+
+        var pending = _reuploadBackup.Avatars
+            .Where(entry => entry.HasBundle && !string.IsNullOrWhiteSpace(entry.ImageFile) && File.Exists(entry.ImageFile))
+            .ToList();
+        if (pending.Count == 0)
+        {
+            BackupStatusText = "No saved bundles with a picture yet. Run “Back up uploaded avatars” and try again.";
+            return;
+        }
+
+        _bundleUpload = new CancellationTokenSource();
+        IsBundleUploading = true;
+        var restored = 0;
+        var failed = 0;
+        try
+        {
+            foreach (var entry in pending)
+            {
+                _bundleUpload.Token.ThrowIfCancellationRequested();
+                BackupStatusText = $"Restoring {entry.Title} ({restored + failed + 1} of {pending.Count})…";
+                try
+                {
+                    await _api.UploadAvatarBundleAsync(
+                        entry.BundlePath,
+                        entry.ImageFile,
+                        string.IsNullOrWhiteSpace(entry.Title) ? "Restored avatar" : entry.Title,
+                        "private",
+                        progress: null,
+                        _bundleUpload.Token).ConfigureAwait(true);
+                    AvatarBackupService.SetReuploaded(_reuploadBackup, entry.Id, true);
+                    restored++;
+                }
+                catch (VrcApiException)
+                {
+                    failed++;
+                }
+                catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidOperationException)
+                {
+                    failed++;
+                }
+            }
+
+            RefreshReuploadItems();
+            BackupStatusText = failed == 0
+                ? $"Restored {restored:N0} avatar(s) with their bundles onto {CurrentUser?.DisplayName}."
+                : $"Restored {restored:N0} of {pending.Count:N0} avatar(s); {failed:N0} failed - see the helper for the reason.";
+        }
+        catch (OperationCanceledException)
+        {
+            BackupStatusText = $"Restore cancelled. {restored:N0} avatar(s) were already created";
+        }
+        finally
+        {
+            _bundleUpload?.Dispose();
+            _bundleUpload = null;
+            IsBundleUploading = false;
+        }
+    }
+
     /// <summary>
     /// Uploads the chosen .vrca as a brand-new avatar on this account: file record,
     /// signed version, parts, then the avatar record with the saved name and picture.
@@ -2532,6 +2693,8 @@ public sealed partial class MainViewModel
     public RelayCommand ChooseReuploadBundleCommand { get; private set; } = null!;
     public AsyncRelayCommand UploadBundleAsAvatarCommand { get; private set; } = null!;
     public RelayCommand CancelBundleUploadCommand { get; private set; } = null!;
+    public AsyncRelayCommand SaveCurrentBundleCommand { get; private set; } = null!;
+    public AsyncRelayCommand RestoreAllBundlesCommand { get; private set; } = null!;
     public RelayCommand CopyReuploadNameCommand { get; private set; } = null!;
     public RelayCommand OpenReuploadImageCommand { get; private set; } = null!;
     public RelayCommand OpenAvatarBackupFolderCommand { get; private set; } = null!;
@@ -2759,12 +2922,66 @@ public sealed partial class MainViewModel
 
             _reuploadBackup = backup;
             RefreshReuploadItems();
-            BackupStatusText = $"Saved {backup.Avatars.Count:N0} uploaded avatar(s) and their pictures to {AvatarBackupService.FolderFor(accountId)}.";
+
+            // Save the bundles too: they are the half of an avatar a picture cannot
+            // replace, and having them on disk is what makes a restore one click.
+            var withBundle = backup.Avatars.Count(entry => entry.HasBundle);
+            var failed = 0;
+            var attempted = 0;
+            foreach (var avatar in avatars.Where(avatar => PcBundleOf(avatar) is not null))
+            {
+                var entry = backup.Avatars.FirstOrDefault(candidate =>
+                    string.Equals(candidate.Id, avatar.Id, StringComparison.Ordinal));
+                if (entry is null || entry.HasBundle)
+                {
+                    continue;
+                }
+
+                attempted++;
+                BackupStatusText = $"Saving bundle {attempted:N0} of {avatars.Count:N0}…";
+                try
+                {
+                    if (await SaveBundleForAsync(backup, avatar).ConfigureAwait(true))
+                    {
+                        withBundle++;
+                    }
+                }
+                catch (Exception ex) when (ex is VrcApiException or HttpRequestException or IOException or InvalidOperationException or TaskCanceledException)
+                {
+                    failed++;
+                    Debug.WriteLine($"avatar bundle backup {avatar.Id}: {ex.Message}");
+                }
+            }
+
+            RefreshReuploadItems();
+            BackupStatusText = failed == 0
+                ? $"Saved {backup.Avatars.Count:N0} uploaded avatar(s) - {withBundle:N0} with a bundle - and their pictures to {AvatarBackupService.FolderFor(accountId)}."
+                : $"Saved {backup.Avatars.Count:N0} avatar(s) and {withBundle:N0} bundle(s); {failed:N0} bundle(s) could not be downloaded (VRChat only serves the ones this account owns).";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or HttpRequestException or InvalidOperationException)
         {
             BackupStatusText = "Uploaded avatar backup failed: " + ex.Message;
         }
+    }
+
+    /// <summary>Downloads one avatar's PC bundle into the backup and records it.</summary>
+    private async Task<bool> SaveBundleForAsync(UploadedAvatarBackup backup, Avatar avatar)
+    {
+        var package = PcBundleOf(avatar);
+        if (package is null)
+        {
+            return false;
+        }
+
+        var platform = string.IsNullOrWhiteSpace(package.Platform) ? VrcFileUpload.PcPlatform : package.Platform;
+        var path = AvatarBackupService.BundlePathFor(backup.AccountId, avatar.Id, platform);
+        if (!File.Exists(path) || new FileInfo(path).Length == 0)
+        {
+            await _api.DownloadAvatarBundleAsync(package.AssetUrl, path).ConfigureAwait(true);
+        }
+
+        AvatarBackupService.SetBundle(backup, avatar.Id, path, "PC", package.UnityVersion);
+        return true;
     }
 
     private void OpenReuploadHelper()
@@ -2837,7 +3054,9 @@ public sealed partial class MainViewModel
         OnPropertyChanged(nameof(HasPreviousReupload));
         OnPropertyChanged(nameof(CanApplyAvatarUpload));
         ApplyAvatarUploadCommand.RaiseCanExecuteChanged();
+        SaveCurrentBundleCommand.RaiseCanExecuteChanged();
         SyncReuploadTarget();
+        SyncReuploadBundle();
     }
 
     private void NextReupload()
@@ -3048,8 +3267,59 @@ public sealed class UploadedAvatarItem : ViewModelBase
         Subtitle = snapshot.Subtitle;
         ImagePath = snapshot.ImageFile;
         Status = snapshot.ReleaseStatus;
+        BundlePath = snapshot.HasBundle ? snapshot.BundlePath : string.Empty;
+        BundleBytes = snapshot.BundleBytes;
+        BundlePlatform = snapshot.BundlePlatform;
         _isReuploaded = snapshot.Reuploaded;
     }
+
+    private string _bundlePath = string.Empty;
+    private long _bundleBytes;
+    private string _bundlePlatform = string.Empty;
+
+    /// <summary>The saved .vrca for this avatar, if its bundle was backed up.</summary>
+    public string BundlePath
+    {
+        get => _bundlePath;
+        set
+        {
+            if (SetProperty(ref _bundlePath, value))
+            {
+                OnPropertyChanged(nameof(HasBundle));
+                OnPropertyChanged(nameof(BundleText));
+            }
+        }
+    }
+
+    public long BundleBytes
+    {
+        get => _bundleBytes;
+        set
+        {
+            if (SetProperty(ref _bundleBytes, value))
+            {
+                OnPropertyChanged(nameof(BundleText));
+            }
+        }
+    }
+
+    public string BundlePlatform
+    {
+        get => _bundlePlatform;
+        set
+        {
+            if (SetProperty(ref _bundlePlatform, value))
+            {
+                OnPropertyChanged(nameof(BundleText));
+            }
+        }
+    }
+
+    public bool HasBundle => !string.IsNullOrWhiteSpace(BundlePath) && File.Exists(BundlePath);
+
+    public string BundleText => HasBundle
+        ? $"Bundle saved: {Path.GetFileName(BundlePath)} · {BundleBytes / (1024d * 1024d):N1} MB"
+        : "No bundle saved for this avatar";
 
     public string Id { get; }
 

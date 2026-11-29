@@ -654,6 +654,16 @@ public sealed class AvatarUnityPackage
     [JsonPropertyName("platform")]
     public string Platform { get; set; } = string.Empty;
 
+    /// <summary>The uploaded bundle itself; the id and version a backup downloads it by.</summary>
+    [JsonPropertyName("assetUrl")]
+    public string AssetUrl { get; set; } = string.Empty;
+
+    [JsonPropertyName("unityVersion")]
+    public string UnityVersion { get; set; } = string.Empty;
+
+    [JsonPropertyName("assetVersion")]
+    public int AssetVersion { get; set; }
+
     [JsonPropertyName("variant")]
     public string Variant { get; set; } = string.Empty;
 

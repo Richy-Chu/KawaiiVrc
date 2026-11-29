@@ -3877,6 +3877,76 @@ public sealed class VrcApiClient : IDisposable
         return new AvatarBundleUpload(avatarId, assetUrl, imageUrl);
     }
 
+    /// <summary>
+    /// Downloads an avatar's own uploaded bundle to disk, so a backup holds the file a
+    /// re-upload needs instead of only its name and picture. VRChat serves the bytes
+    /// from the account's session; an avatar this account does not own answers 403.
+    /// </summary>
+    public async Task<long> DownloadAvatarBundleAsync(
+        string assetUrl,
+        string destinationPath,
+        CancellationToken cancellationToken = default)
+    {
+        if (!VrcFileUpload.TryParseFileUrl(assetUrl, out var fileId, out var version))
+        {
+            throw new InvalidOperationException("VRChat did not report a bundle for this avatar.");
+        }
+
+        using var request = new HttpRequestMessage(
+            HttpMethod.Get,
+            $"file/{Uri.EscapeDataString(fileId)}/{version}");
+        using var response = await _http
+            .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (!response.IsSuccessStatusCode)
+        {
+            var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            throw CreateApiException(response.StatusCode, body);
+        }
+
+        var folder = Path.GetDirectoryName(destinationPath);
+        if (!string.IsNullOrWhiteSpace(folder))
+        {
+            Directory.CreateDirectory(folder);
+        }
+
+        var partial = destinationPath + ".partial";
+        try
+        {
+            await using (var file = File.Create(partial))
+            {
+                await response.Content.CopyToAsync(file, cancellationToken).ConfigureAwait(false);
+            }
+
+            var length = new FileInfo(partial).Length;
+            if (length == 0)
+            {
+                File.Delete(partial);
+                throw new InvalidOperationException("VRChat returned an empty bundle.");
+            }
+
+            File.Move(partial, destinationPath, overwrite: true);
+            return length;
+        }
+        catch
+        {
+            if (File.Exists(partial))
+            {
+                try
+                {
+                    File.Delete(partial);
+                }
+                catch (IOException)
+                {
+                    // A leftover .partial is harmless and is ignored on the next save.
+                }
+            }
+
+            throw;
+        }
+    }
+
     /// <summary>Uploads a PNG/JPEG as a VRChat image file and returns its URL.</summary>
     private async Task<string> UploadImageFileAsync(
         string avatarName,

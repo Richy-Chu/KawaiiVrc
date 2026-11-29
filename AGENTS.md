@@ -12,7 +12,7 @@ newer SDK may be the local default: to check SDK 8 compatibility, write a `globa
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.185**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.186**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -128,6 +128,31 @@ file inline and never freed it.
 
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
+
+### What 1.0.186 changed
+
+- **A backup now holds the avatar's own bundle, not just its name and picture.** The tools the
+  reader pointed at restore avatars by re-uploading a stored `.vrca`; ours can now obtain that
+  `.vrca` itself. `AvatarUnityPackage` gained `assetUrl`, `unityVersion` and `assetVersion` (the JSON
+  always carried them), `VrcFileUpload.TryParseFileUrl` reads the file id and version out of
+  `.../api/1/file/file_…/1/file`, and `VrcApiClient.DownloadAvatarBundleAsync` streams
+  `GET file/{id}/{version}` to `{avatarId}-{platform}.vrca` in the account's backup folder through a
+  `.partial` rename. **Only the owning account is served**, so a refusal is reported per avatar
+  rather than failing the backup.
+- **`BackupUploadedAvatarsAsync` saves the PC bundle for every upload.** It skips an entry whose
+  bundle is already on disk (the index keeps `bundleFile`/`bundleBytes`/`bundlePlatform`/
+  `unityVersion` across saves), counts refusals, and reports both numbers. `SaveBundleForAsync` is
+  the per-avatar piece, also used by **Save this avatar's bundle** in the helper.
+- **The helper picks the saved bundle by itself.** `SyncReuploadBundle` runs whenever the displayed
+  avatar changes, so **Upload as a new avatar** is one click; `UploadedAvatarItem` shows "Bundle
+  saved: … MB" or "No bundle saved".
+- **Restore all saved avatars.** `RestoreAllBundlesAsync` uploads every entry that has a bundle and
+  a picture as a new avatar on the signed-in account, marks each re-uploaded, can be cancelled
+  between avatars, and counts failures. Switching accounts and pressing it is the whole cross-account
+  restore.
+- **Tests: 1278.** `AvatarBundleUploadTests` adds the asset-URL parser (including `file_` prefix and
+  version 0 refusals), `IsPcPlatform`, an avatar record's bundle fields, and a backup index round trip
+  that keeps bundle details and never writes the absolute path.
 
 ### What 1.0.185 changed
 
