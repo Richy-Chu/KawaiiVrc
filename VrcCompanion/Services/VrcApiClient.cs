@@ -3773,7 +3773,39 @@ public sealed class VrcApiClient : IDisposable
     // can be put on any account signed in here - it needs its .vrca, not Unity.
     private static readonly HttpClient UploadHttp = CreateUploadHttpClient();
 
-    public sealed record AvatarBundleUpload(string AvatarId, string AssetUrl, string ImageUrl);
+    public sealed record AvatarBundleUpload(
+        string AvatarId,
+        string AssetUrl,
+        string ImageUrl,
+        string? ScanStatus = null);
+
+    /// <summary>
+    /// VRChat's security-scan verdict for an avatar's bundles, or null when it is not reported.
+    /// Best effort: a failed read must not turn a created avatar into a failed upload.
+    /// </summary>
+    public async Task<string?> ReadAvatarScanStatusAsync(
+        string avatarId,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(avatarId))
+        {
+            return null;
+        }
+
+        try
+        {
+            var body = await SendApiAsync(
+                HttpMethod.Get,
+                $"avatars/{Uri.EscapeDataString(avatarId)}",
+                null,
+                cancellationToken).ConfigureAwait(false);
+            return VrcFileUpload.ScanStatus(body);
+        }
+        catch (VrcApiException)
+        {
+            return null;
+        }
+    }
 
     /// <summary>
     /// Publishes a .vrca on the signed-in account as a new avatar, with the saved
@@ -3789,7 +3821,8 @@ public sealed class VrcApiClient : IDisposable
         string? androidBundlePath = null,
         string unityVersion = VrcFileUpload.DefaultUnityVersion,
         string androidUnityVersion = "",
-        string primaryPlatform = VrcFileUpload.PcPlatform)
+        string primaryPlatform = VrcFileUpload.PcPlatform,
+        bool waitForScan = false)
     {
         if (string.IsNullOrWhiteSpace(name))
         {
@@ -3880,7 +3913,30 @@ public sealed class VrcApiClient : IDisposable
             _avatarCache.Remove(avatarId);
         }
 
-        return new AvatarBundleUpload(avatarId, packages[0].AssetUrl, imageUrl);
+        // The scan is asynchronous and decides whether the avatar can load at all, so a single
+        // restore waits for a verdict instead of reporting an upload VRChat has already rejected.
+        string? scanStatus = null;
+        if (waitForScan && !string.IsNullOrEmpty(avatarId))
+        {
+            progress?.Report("Waiting for VRChat's security scan…");
+            for (var attempt = 0; attempt < 5; attempt++)
+            {
+                if (attempt > 0)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
+                }
+
+                scanStatus = await ReadAvatarScanStatusAsync(avatarId, cancellationToken).ConfigureAwait(false);
+                if (!string.IsNullOrEmpty(scanStatus) &&
+                    !scanStatus.Equals("none", StringComparison.OrdinalIgnoreCase) &&
+                    !scanStatus.Equals("queued", StringComparison.OrdinalIgnoreCase))
+                {
+                    break;
+                }
+            }
+        }
+
+        return new AvatarBundleUpload(avatarId, packages[0].AssetUrl, imageUrl, scanStatus);
     }
 
     /// <summary>

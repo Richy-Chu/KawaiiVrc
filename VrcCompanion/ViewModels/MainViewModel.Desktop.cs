@@ -2984,6 +2984,28 @@ public sealed partial class MainViewModel
     }
 
     /// <summary>
+    /// VRChat's scan decides whether the avatar can load, and it is not the upload's answer: a
+    /// 200 with <c>failed</c> is an avatar that shows the fallback model in game. Say so instead
+    /// of reporting a restore that looks successful.
+    /// </summary>
+    private static string ScanVerdictNote(string? scanStatus)
+    {
+        if (string.IsNullOrWhiteSpace(scanStatus))
+        {
+            return " VRChat has not reported its security scan yet; check the avatar in game before counting it restored.";
+        }
+
+        if (scanStatus.Equals("failed", StringComparison.OrdinalIgnoreCase))
+        {
+            return " VRChat's security scan REJECTED the 3D file (scanStatus: failed), so it shows the fallback model in game. The scan runs on VRChat's servers and the usual cause is a bundle built for a different avatar - rebuild it in Unity, or restore only the name and picture.";
+        }
+
+        return scanStatus.Equals("complete", StringComparison.OrdinalIgnoreCase)
+            ? " VRChat's security scan passed."
+            : $" VRChat's security scan is {scanStatus}.";
+    }
+
+    /// <summary>
     /// Uploads the chosen .vrca as a brand-new avatar on this account: file record,
     /// signed version, parts, then the avatar record with the saved name and picture.
     /// </summary>
@@ -3030,7 +3052,8 @@ public sealed partial class MainViewModel
                 _bundleUpload.Token,
                 item.HasQuestBundle ? item.QuestBundlePath : null,
                 string.IsNullOrWhiteSpace(item.UnityVersion) ? VrcFileUpload.DefaultUnityVersion : item.UnityVersion,
-                item.QuestUnityVersion);
+                item.QuestUnityVersion,
+                waitForScan: true);
 
             item.IsReuploaded = true;
             if (_reuploadBackup is not null)
@@ -3043,11 +3066,11 @@ public sealed partial class MainViewModel
                 var target = new ReuploadTargetAvatar(result.AvatarId, name, item.ImagePath);
                 ReuploadTargetAvatars.Insert(0, target);
                 ReuploadTargetAvatar = target;
-                ReuploadBundleStatus = $"Uploaded \"{name}\" as a new avatar: {result.AvatarId}";
+                ReuploadBundleStatus = $"Uploaded \"{name}\" as a new avatar: {result.AvatarId}" + ScanVerdictNote(result.ScanStatus);
             }
             else
             {
-                ReuploadBundleStatus = $"Uploaded \"{name}\". Reload your avatars to see the new one.";
+                ReuploadBundleStatus = $"Uploaded \"{name}\". Reload your avatars to see the new one." + ScanVerdictNote(result.ScanStatus);
             }
 
             OnPropertyChanged(nameof(ReuploadSummaryText));

@@ -290,6 +290,48 @@ public static class VrcFileUpload
         return (version, Category(root, "file"), Category(root, "signature"));
     }
 
+    /// <summary>
+    /// VRChat's own verdict on the uploaded bundles of an avatar: <c>none</c>, <c>queued</c>,
+    /// <c>complete</c> or <c>failed</c>. It is a server-side scan, and the client will not load an
+    /// avatar whose bundle failed it - the avatar shows the fallback model with "Security Checks
+    /// Failed". Reading it back is the only way to know an upload that returned 200 is usable.
+    /// </summary>
+    public static string? ScanStatus(string avatarJson)
+    {
+        if (string.IsNullOrWhiteSpace(avatarJson))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(avatarJson);
+            if (document.RootElement.ValueKind != JsonValueKind.Object ||
+                !document.RootElement.TryGetProperty("unityPackages", out var packages) ||
+                packages.ValueKind != JsonValueKind.Array)
+            {
+                return null;
+            }
+
+            foreach (var package in packages.EnumerateArray())
+            {
+                if (package.ValueKind == JsonValueKind.Object &&
+                    package.TryGetProperty("scanStatus", out var status) &&
+                    status.ValueKind == JsonValueKind.String &&
+                    !string.IsNullOrWhiteSpace(status.GetString()))
+                {
+                    return status.GetString()!.Trim();
+                }
+            }
+        }
+        catch (JsonException)
+        {
+            // An unreadable answer is no verdict, not a failure.
+        }
+
+        return null;
+    }
+
     /// <summary>The body of <c>POST avatars</c> for a bundle that is already uploaded.</summary>
     public static Dictionary<string, object> CreateAvatarPayload(
         string name,

@@ -32,6 +32,33 @@ public sealed class VrcUploadFailureTests
     }
 
     [Fact]
+    public void AnAvatarsScanVerdictIsReadFromItsBundles()
+    {
+        // VRChat's client refuses to load an avatar whose bundle failed this server-side scan.
+        const string json =
+            "{\"id\":\"avtr_1\",\"unityPackages\":[{\"platform\":\"standalonewindows\"," +
+            "\"scanStatus\":\"failed\"}]}";
+
+        Assert.Equal("failed", VrcFileUpload.ScanStatus(json));
+    }
+
+    [Fact]
+    public void AScanThatHasNotFinishedIsReportedAsSuch()
+    {
+        const string json = "{\"unityPackages\":[{\"scanStatus\":\"queued\"}]}";
+
+        Assert.Equal("queued", VrcFileUpload.ScanStatus(json));
+    }
+
+    [Fact]
+    public void ARecordWithoutAScanVerdictSaysNothing()
+    {
+        Assert.Null(VrcFileUpload.ScanStatus("{\"id\":\"avtr_1\",\"unityPackages\":[{}]}"));
+        Assert.Null(VrcFileUpload.ScanStatus("{\"id\":\"avtr_1\"}"));
+        Assert.Null(VrcFileUpload.ScanStatus("not json"));
+    }
+
+    [Fact]
     public void ARefusedStoragePartShowsTheStoragesOwnReason()
     {
         const string xml =
