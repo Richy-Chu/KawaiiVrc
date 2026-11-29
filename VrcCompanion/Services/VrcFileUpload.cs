@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Globalization;
 using System.IO;
 using System.Net.Http;
@@ -38,6 +39,9 @@ public static class VrcFileUpload
 
     /// <summary>The Unity version a bundle built for the current SDK reports.</summary>
     public const string DefaultUnityVersion = "2022.3.22f1";
+
+    /// <summary>The UnityFS header every avatar bundle starts with.</summary>
+    private static ReadOnlySpan<byte> BundleSignature => "UnityFS\0"u8;
 
     /// <summary>VRChat refuses an avatar name longer than this.</summary>
     public const int MaxAvatarNameLength = 60;
@@ -291,45 +295,178 @@ public static class VrcFileUpload
     }
 
     /// <summary>
-    /// VRChat's own verdict on the uploaded bundles of an avatar: <c>none</c>, <c>queued</c>,
-    /// <c>complete</c> or <c>failed</c>. It is a server-side scan, and the client will not load an
-    /// avatar whose bundle failed it - the avatar shows the fallback model with "Security Checks
-    /// Failed". Reading it back is the only way to know an upload that returned 200 is usable.
+    /// Reads the Unity build out of the bundle's own header. A UnityFS file starts with
+    /// <c>UnityFS\0</c>, a big-endian format number, then the editor version as text, so
+    /// the version a restore sends can be the one the file was really built with instead
+    /// of a guess. Anything that is not a UnityFS header reads as no answer.
     /// </summary>
-    public static string? ScanStatus(string avatarJson)
+    public static bool TryReadBundleUnityVersion(Stream stream, out string unityVersion)
     {
-        if (string.IsNullOrWhiteSpace(avatarJson))
+        unityVersion = string.Empty;
+        if (stream is null || !stream.CanRead)
+        {
+            return false;
+        }
+
+        // A stream may hand back fewer bytes than asked for; a header has to be complete.
+        static bool Fill(Stream source, Span<byte> buffer)
+        {
+            var read = 0;
+            while (read < buffer.Length)
+            {
+                var got = source.Read(buffer[read..]);
+                if (got <= 0)
+                {
+                    return false;
+                }
+
+                read += got;
+            }
+
+            return true;
+        }
+
+        Span<byte> signature = stackalloc byte[8];
+        if (!Fill(stream, signature) || !signature.SequenceEqual(BundleSignature))
+        {
+            return false;
+        }
+
+        Span<byte> format = stackalloc byte[4];
+        if (!Fill(stream, format) ||
+            BinaryPrimitives.ReadInt32BigEndian(format) is < 5 or > 9)
+        {
+            return false;
+        }
+
+        // The version string is short and NUL-terminated; a missing terminator means the
+        // file is not what it claims, so it is not guessed at.
+        var text = new StringBuilder(24);
+        for (var index = 0; index < 64; index++)
+        {
+            var next = stream.ReadByte();
+            if (next < 0)
+            {
+                return false;
+            }
+
+            if (next == 0)
+            {
+                break;
+            }
+
+            if (next is < 32 or > 126)
+            {
+                return false;
+            }
+
+            text.Append((char)next);
+        }
+
+        var candidate = text.ToString();
+        if (!LooksLikeUnityVersion(candidate))
+        {
+            return false;
+        }
+
+        unityVersion = candidate;
+        return true;
+    }
+
+    /// <summary>The bundle's own Unity build, or null when the file cannot be read as one.</summary>
+    public static string? ReadBundleUnityVersion(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
         {
             return null;
         }
 
         try
         {
-            using var document = JsonDocument.Parse(avatarJson);
-            if (document.RootElement.ValueKind != JsonValueKind.Object ||
-                !document.RootElement.TryGetProperty("unityPackages", out var packages) ||
-                packages.ValueKind != JsonValueKind.Array)
-            {
-                return null;
-            }
-
-            foreach (var package in packages.EnumerateArray())
-            {
-                if (package.ValueKind == JsonValueKind.Object &&
-                    package.TryGetProperty("scanStatus", out var status) &&
-                    status.ValueKind == JsonValueKind.String &&
-                    !string.IsNullOrWhiteSpace(status.GetString()))
-                {
-                    return status.GetString()!.Trim();
-                }
-            }
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            return TryReadBundleUnityVersion(stream, out var version) ? version : null;
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
         {
-            // An unreadable answer is no verdict, not a failure.
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The version to send for a bundle: what its own header says, else what VRChat
+    /// recorded for it, and only then the SDK default. A hard-coded default is how an
+    /// avatar ends up described as a build it never was.
+    /// </summary>
+    public static string UnityVersionFor(string? bundlePath, string? recorded)
+    {
+        var fromBundle = ReadBundleUnityVersion(bundlePath);
+        if (!string.IsNullOrWhiteSpace(fromBundle))
+        {
+            return fromBundle;
         }
 
-        return null;
+        return LooksLikeUnityVersion(recorded) ? recorded!.Trim() : DefaultUnityVersion;
+    }
+
+    /// <summary>
+    /// The platform a single bundle belongs to, said by its file name. A backup names its
+    /// files "(PC)" and "(Quest)", and VRChat's own bundle names carry the platform too, so
+    /// a chosen .vrca is uploaded as what it is instead of always as a PC build.
+    /// </summary>
+    public static string PlatformForBundleFile(string? path, string fallback = PcPlatform)
+    {
+        var name = (path ?? string.Empty).ToLowerInvariant();
+        if (name.Contains("(quest)", StringComparison.Ordinal) ||
+            name.Contains("android", StringComparison.Ordinal) ||
+            name.Contains("oculus", StringComparison.Ordinal))
+        {
+            return AndroidPlatform;
+        }
+
+        if (name.Contains("(pc)", StringComparison.Ordinal) ||
+            name.Contains("standalonewindows", StringComparison.Ordinal) ||
+            name.Contains("windows", StringComparison.Ordinal))
+        {
+            return PcPlatform;
+        }
+
+        return IsPcPlatform(fallback) || IsAndroidPlatform(fallback) ? fallback : PcPlatform;
+    }
+
+    /// <summary>Whether text has the shape of a Unity editor version, e.g. 2019.4.31f1.</summary>
+    private static bool LooksLikeUnityVersion(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        var value = text.Trim();
+        if (value.Length is < 8 or > 32)
+        {
+            return false;
+        }
+
+        var first = value.IndexOf('.');
+        var second = first < 0 ? -1 : value.IndexOf('.', first + 1);
+        if (first < 4 || second <= first + 1)
+        {
+            return false;
+        }
+
+        if (!int.TryParse(value[..first], out var year) || year is < 5 or > 2100)
+        {
+            return false;
+        }
+
+        var rest = value[(second + 1)..];
+        var release = rest.IndexOfAny(new[] { 'a', 'b', 'f', 'p', 'c' });
+        if (release <= 0 || release == rest.Length - 1)
+        {
+            return false;
+        }
+
+        return rest[..release].All(char.IsDigit) && rest[(release + 1)..].All(char.IsDigit);
     }
 
     /// <summary>The body of <c>POST avatars</c> for a bundle that is already uploaded.</summary>

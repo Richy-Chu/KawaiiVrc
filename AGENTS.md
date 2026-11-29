@@ -6,13 +6,13 @@ KawaiiVrc is a WPF app (`VrcCompanion/`, net8.0-windows10.0.19041.0) with its xu
     dotnet build VrcCompanion.Tests/VrcCompanion.Tests.csproj -c Release -v q --nologo
     dotnet test VrcCompanion.Tests/VrcCompanion.Tests.csproj -c Release --no-build --nologo
 
-A full run is 1313 tests and takes about 6.5 minutes. CI builds with SDK 8, while a
+A full run is 1319 tests and takes about 6.5 minutes. CI builds with SDK 8, while a
 newer SDK may be the local default: to check SDK 8 compatibility, write a `global.json` with
 `{"sdk":{"version":"8.0.427","rollForward":"latestPatch"}}`, build, then delete it.
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.194**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.195**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -129,8 +129,44 @@ file inline and never freed it.
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
 
+### What 1.0.195 changed
+
+- **A restore sends the bundle's own Unity build, not a default.** `VrcFileUpload.TryReadBundleUnityVersion`
+  reads the UnityFS header (`UnityFS\0`, big-endian format number, NUL-terminated editor version) and
+  `UnityVersionFor` prefers it, then the version VRChat recorded, and only then
+  `DefaultUnityVersion`. `UploadBundleFileAsync` resolves it per bundle, so a PC and a Quest build each
+  send their own. A hard-coded `2022.3.22f1` described every avatar as the same build - **do not put a
+  default back in front of the header.**
+- **The single restore sent no platform at all.** `UploadBundleAsAvatarAsync` left `primaryPlatform` at
+  its default, so a Quest-only avatar's bundle was uploaded as `standalonewindows`, and a PC+Quest
+  avatar's Quest file could become the primary. `PlatformForBundleFile` reads the platform from the
+  file name (a backup writes "(PC)" and "(Quest)"; VRChat's own names carry `android`/
+  `standalonewindows`) with the item's slot as fallback, that value is passed, and a Quest primary no
+  longer also attaches itself as the android companion.
+- **No scan wait and no verdict claims.** `waitForScan`, `ReadAvatarScanStatusAsync`,
+  `VrcFileUpload.ScanStatus` and `ScanVerdictNote` are gone. 1.0.194's "a copied bundle can never
+  work" was never proven; a 200 is reported as a created avatar id and nothing more. **Do not explain a
+  fallback model away with a guess about the file.**
+- **The "Into" picker keeps the account that was chosen.** `RefreshReuploadAccounts` re-selected the
+  signed-in account on every refresh, so a pick made while the helper was open snapped back and the
+  restore ran on the wrong account. It keeps the pick while that account is listed (a manual pick of a
+  signed-out account is how "Sign in to this account" is reached) and follows a real session change via
+  `_reuploadSessionForTarget`.
+- **A bulk restore is resumable and does not duplicate.** `UploadedAvatarSnapshot.ReuploadedOn` records
+  which accounts an avatar was created on; `MarkRestoredOn` writes it (the run writes the index once).
+  A run skips entries already on the target account, and a backup from before this (only the
+  `Reuploaded` bool) counts as restored on **its own** account, so another account still receives it.
+  Entries are never removed. The run waits 2.5 s between avatars and stops on 429 with the rest still
+  pending - 500 avatars in one burst is what throttled the account.
+- **The checklist keeps its place.** `RefreshReuploadItems` orders by name (it used to push restored
+  entries to the end) and re-selects the row that was on screen, so a restore no longer looks like the
+  avatar disappeared.
+- **Tests: 1319.**
+
 ### What 1.0.194 changed
 
+- **Superseded by 1.0.195:** the ten-second scan wait, the scan wording and the "copied bundle cannot
+  work" claim below were removed. The scan is still VRChat's own server-side check.
 - **An upload reports VRChat's security-scan verdict, because a 200 does not mean the avatar loads.**
   VRChat scans an avatar's bundles on its servers, and the client refuses to load one whose scan
   failed (fallback model, "Security Checks Failed"). 1.0.193 could create such an avatar and report

@@ -30,6 +30,37 @@ public sealed class UploadedAvatarSnapshot
     public bool Reuploaded { get; set; }
 
     /// <summary>
+    /// The accounts this avatar was already created on. A restore stays in the backup, so
+    /// the same avatar can still go onto another account, while a second run on an account
+    /// that already has it does not make a duplicate.
+    /// </summary>
+    [JsonPropertyName("reuploadedOn")]
+    public List<string> ReuploadedOn { get; set; } = new();
+
+    /// <summary>
+    /// Whether this avatar has already been created on that account. Backups written
+    /// before accounts were tracked only carry <see cref="Reuploaded"/>, which meant the
+    /// backup's own account: such an avatar still restores onto a different account, but
+    /// a rerun on the account it came from does not make 500 duplicates again.
+    /// </summary>
+    public bool WasRestoredOn(string? accountId, string? legacyAccountId = null)
+    {
+        if (string.IsNullOrWhiteSpace(accountId))
+        {
+            return false;
+        }
+
+        if (ReuploadedOn is { Count: > 0 })
+        {
+            return ReuploadedOn.Any(id => string.Equals(id, accountId, StringComparison.Ordinal));
+        }
+
+        return Reuploaded &&
+               !string.IsNullOrWhiteSpace(legacyAccountId) &&
+               string.Equals(legacyAccountId, accountId, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// The avatar's own PC bundle, saved beside the picture. With this on disk a restore
     /// needs nothing else: it is what VRChat's upload creates an avatar from.
     /// </summary>
@@ -568,6 +599,40 @@ public static class AvatarBackupService
             entry.QuestUnityVersion = unityVersion;
         }
 
+        if (writeIndex)
+        {
+            WriteIndex(backup);
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Notes that this avatar now exists on <paramref name="accountId"/>. The entry is not
+    /// removed or hidden: the backup is kept so the same avatar can still be restored onto
+    /// another account, and a rerun on this one knows not to make a duplicate.
+    /// </summary>
+    public static bool MarkRestoredOn(
+        UploadedAvatarBackup backup,
+        string avatarId,
+        string accountId,
+        bool writeIndex = true)
+    {
+        var entry = backup.Avatars.FirstOrDefault(item =>
+            string.Equals(item.Id, avatarId, StringComparison.Ordinal));
+        if (entry is null)
+        {
+            return false;
+        }
+
+        entry.ReuploadedOn ??= new List<string>();
+        if (!string.IsNullOrWhiteSpace(accountId) &&
+            !entry.ReuploadedOn.Any(id => string.Equals(id, accountId, StringComparison.Ordinal)))
+        {
+            entry.ReuploadedOn.Add(accountId);
+        }
+
+        entry.Reuploaded = true;
         if (writeIndex)
         {
             WriteIndex(backup);

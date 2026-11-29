@@ -2057,6 +2057,7 @@ public sealed partial class MainViewModel
     private bool _isReuploadOpen;
     private ReuploadAccountOption? _reuploadSource;
     private ReuploadAccountOption? _reuploadTarget;
+    private string? _reuploadSessionForTarget;
 
     public bool IsReuploadOpen
     {
@@ -2177,9 +2178,11 @@ public sealed partial class MainViewModel
             }
 
             var total = _reuploadBackup.Avatars.Count;
+            var accountId = CurrentUser?.Id;
             var ready = 0;
             var noBundle = 0;
             var noPicture = 0;
+            var already = 0;
             foreach (var entry in _reuploadBackup.Avatars)
             {
                 if (!entry.HasAnyBundle)
@@ -2190,15 +2193,24 @@ public sealed partial class MainViewModel
                 {
                     noPicture++;
                 }
+                else if (entry.WasRestoredOn(accountId, _reuploadBackup.AccountId))
+                {
+                    already++;
+                }
                 else
                 {
                     ready++;
                 }
             }
 
+            var accountName = string.IsNullOrWhiteSpace(CurrentUser?.DisplayName)
+                ? "this account"
+                : CurrentUser!.DisplayName;
             if (ready == 0)
             {
-                return $"Nothing can be restored yet: all {total:N0} of these avatars are missing a bundle or a picture. Open the backup folder to see what was saved.";
+                return already > 0
+                    ? $"Nothing left for {accountName}: all {already:N0} avatar(s) that can be restored are already there. They stay in the backup, so pick another account in step 2, or use “Restore this avatar” to put one back again."
+                    : $"Nothing can be restored yet: all {total:N0} of these avatars are missing a bundle or a picture. Open the backup folder to see what was saved.";
             }
 
             var skipped = new List<string>();
@@ -2212,9 +2224,15 @@ public sealed partial class MainViewModel
                 skipped.Add($"{noPicture:N0} with no picture");
             }
 
-            return skipped.Count == 0
-                ? $"Makes {ready:N0} new avatars - every saved avatar has a bundle and a picture."
-                : $"Makes {ready:N0} new avatars and skips {string.Join(" and ", skipped)} of {total:N0}.";
+            if (already > 0)
+            {
+                skipped.Add($"{already:N0} already on {accountName}");
+            }
+
+            return (skipped.Count == 0
+                       ? $"Makes {ready:N0} new avatars on {accountName} - every saved avatar has a bundle and a picture."
+                       : $"Makes {ready:N0} new avatars on {accountName} and skips {string.Join(", ", skipped)} of {total:N0}.") +
+                   " They are made a few seconds apart so VRChat's upload rate limit is not hit.";
         }
     }
 
@@ -2888,12 +2906,38 @@ public sealed partial class MainViewModel
             return;
         }
 
-        var pending = _reuploadBackup.Avatars
-            .Where(entry => entry.HasAnyBundle && !string.IsNullOrWhiteSpace(entry.ImageFile) && File.Exists(entry.ImageFile))
-            .ToList();
+        // An avatar already created on this account is skipped, not hidden: the backup
+        // keeps it, so another account can still receive it, while a rerun on this one
+        // does not make a second copy of every avatar and flood the account.
+        var targetAccountId = CurrentUser?.Id ?? string.Empty;
+        var pending = new List<UploadedAvatarSnapshot>();
+        var alreadyHere = 0;
+        foreach (var entry in _reuploadBackup.Avatars)
+        {
+            if (!entry.HasAnyBundle)
+            {
+                continue;
+            }
+
+            if (string.IsNullOrWhiteSpace(entry.ImageFile) || !File.Exists(entry.ImageFile))
+            {
+                continue;
+            }
+
+            if (entry.WasRestoredOn(targetAccountId, _reuploadBackup.AccountId))
+            {
+                alreadyHere++;
+                continue;
+            }
+
+            pending.Add(entry);
+        }
+
         if (pending.Count == 0)
         {
-            BackupStatusText = "No saved bundles with a picture yet. Run “Back up uploaded avatars” and try again.";
+            BackupStatusText = alreadyHere > 0
+                ? $"All {alreadyHere:N0} saved avatar(s) are already on {CurrentUser?.DisplayName}. Use “Restore this avatar” to put one back again on purpose."
+                : "No saved bundles with a picture yet. Run “Back up uploaded avatars” and try again.";
             return;
         }
 
@@ -2902,6 +2946,7 @@ public sealed partial class MainViewModel
         var restored = 0;
         var failed = 0;
         var bothPlatforms = 0;
+        var throttled = false;
         try
         {
             for (var index = 0; index < pending.Count; index++)
@@ -2909,6 +2954,13 @@ public sealed partial class MainViewModel
                 var entry = pending[index];
                 var name = string.IsNullOrWhiteSpace(entry.Title) ? "Restored avatar" : entry.Title;
                 _bundleUpload.Token.ThrowIfCancellationRequested();
+                if (index > 0)
+                {
+                    // VRChat throttles a burst of avatar creations. Pacing the run is what
+                    // keeps a long restore from being cut off halfway through.
+                    await Task.Delay(TimeSpan.FromSeconds(2.5), _bundleUpload.Token).ConfigureAwait(true);
+                }
+
                 BackupStatusText = $"Restoring {name} ({index + 1:N0} of {pending.Count:N0})…";
                 ReuploadBundleStatus = BackupStatusText;
                 try
@@ -2916,10 +2968,12 @@ public sealed partial class MainViewModel
                     // Both builds are sent as one avatar: VRChat keeps one record with a
                     // bundle per platform, so PC and Quest see the same restored avatar.
                     var primary = entry.HasBundle ? entry.BundlePath : entry.QuestBundlePath;
-                    var primaryPlatform = entry.HasBundle
-                        ? VrcFileUpload.PcPlatform
-                        : VrcFileUpload.AndroidPlatform;
-                    var quest = entry.HasBundle && entry.HasQuestBundle ? entry.QuestBundlePath : null;
+                    var primaryPlatform = VrcFileUpload.PlatformForBundleFile(
+                        primary,
+                        entry.HasBundle ? VrcFileUpload.PcPlatform : VrcFileUpload.AndroidPlatform);
+                    var quest = VrcFileUpload.IsAndroidPlatform(primaryPlatform) || !entry.HasQuestBundle
+                        ? null
+                        : entry.QuestBundlePath;
                     await _api.UploadAvatarBundleAsync(
                         primary,
                         entry.ImageFile,
@@ -2928,10 +2982,11 @@ public sealed partial class MainViewModel
                         progress: null,
                         _bundleUpload.Token,
                         quest,
-                        string.IsNullOrWhiteSpace(entry.UnityVersion) ? VrcFileUpload.DefaultUnityVersion : entry.UnityVersion,
+                        entry.UnityVersion,
                         entry.QuestUnityVersion,
                         primaryPlatform).ConfigureAwait(true);
-                    AvatarBackupService.SetReuploaded(_reuploadBackup, entry.Id, true);
+                    AvatarBackupService.MarkRestoredOn(
+                        _reuploadBackup, entry.Id, targetAccountId, writeIndex: false);
                     restored++;
                     if (quest is not null)
                     {
@@ -2947,11 +3002,12 @@ public sealed partial class MainViewModel
                         // VRChat's own words, never a guess: the same status covers a refused
                         // storage part, a refused picture and a refused avatar record.
                         403 => $"VRChat would not create {name} (403): {ex.Message}",
-                        429 => "VRChat is throttling uploads. Restore again in a minute; the avatars already made stay.",
+                        429 => "VRChat is throttling uploads. The run stops here so it does not make it worse; the avatars already made stay and the rest are kept in the backup.",
                         _ => $"{name} failed ({ex.StatusCode}): {ex.Message}"
                     };
                     if (ex.StatusCode == 429)
                     {
+                        throttled = true;
                         break;
                     }
                 }
@@ -2964,12 +3020,15 @@ public sealed partial class MainViewModel
 
             RefreshReuploadItems();
             var both = bothPlatforms > 0 ? $" {bothPlatforms:N0} of them on both PC and Quest at once." : string.Empty;
+            var skipped = alreadyHere > 0 ? $" {alreadyHere:N0} already on this account were skipped." : string.Empty;
             var from = string.IsNullOrWhiteSpace(_reuploadBackup.AccountName)
                 ? "the saved backup"
                 : $"{_reuploadBackup.AccountName}'s backup";
-            BackupStatusText = failed == 0
-                ? $"Restored {restored:N0} avatar(s) from {from} onto {CurrentUser?.DisplayName}.{both}"
-                : $"Restored {restored:N0} of {pending.Count:N0} avatar(s) from {from}; {failed:N0} failed. {ReuploadBundleStatus}";
+            BackupStatusText = throttled
+                ? $"Restored {restored:N0} avatar(s) from {from} onto {CurrentUser?.DisplayName}. VRChat began throttling, so the run stopped; press Restore again in a few minutes and it continues with what is left.{skipped}"
+                : failed == 0
+                    ? $"Restored {restored:N0} avatar(s) from {from} onto {CurrentUser?.DisplayName}.{both}{skipped}"
+                    : $"Restored {restored:N0} of {pending.Count:N0} avatar(s) from {from}; {failed:N0} failed. {ReuploadBundleStatus}{skipped}";
         }
         catch (OperationCanceledException)
         {
@@ -2977,32 +3036,16 @@ public sealed partial class MainViewModel
         }
         finally
         {
+            // One write for the whole run; the marks were made without a write each.
+            if (_reuploadBackup is not null)
+            {
+                AvatarBackupService.Save(_reuploadBackup);
+            }
+
             _bundleUpload?.Dispose();
             _bundleUpload = null;
             IsBundleUploading = false;
         }
-    }
-
-    /// <summary>
-    /// VRChat's scan decides whether the avatar can load, and it is not the upload's answer: a
-    /// 200 with <c>failed</c> is an avatar that shows the fallback model in game. Say so instead
-    /// of reporting a restore that looks successful.
-    /// </summary>
-    private static string ScanVerdictNote(string? scanStatus)
-    {
-        if (string.IsNullOrWhiteSpace(scanStatus))
-        {
-            return " VRChat has not reported its security scan yet; check the avatar in game before counting it restored.";
-        }
-
-        if (scanStatus.Equals("failed", StringComparison.OrdinalIgnoreCase))
-        {
-            return " VRChat's security scan REJECTED the 3D file (scanStatus: failed), so it shows the fallback model in game. The scan runs on VRChat's servers and the usual cause is a bundle built for a different avatar - rebuild it in Unity, or restore only the name and picture.";
-        }
-
-        return scanStatus.Equals("complete", StringComparison.OrdinalIgnoreCase)
-            ? " VRChat's security scan passed."
-            : $" VRChat's security scan is {scanStatus}.";
     }
 
     /// <summary>
@@ -3037,6 +3080,17 @@ public sealed partial class MainViewModel
         var imagePath = RestoreImagePath;
         var bundle = ReuploadBundlePath;
 
+        // The bundle file itself says which platform it is: a backup names its files
+        // "(PC)" and "(Quest)", so a Quest-only avatar is not uploaded as a PC build.
+        var primaryPlatform = VrcFileUpload.PlatformForBundleFile(
+            bundle,
+            item.HasBundle ? VrcFileUpload.PcPlatform : VrcFileUpload.AndroidPlatform);
+        var questBundle = VrcFileUpload.IsAndroidPlatform(primaryPlatform) ||
+                          !item.HasQuestBundle ||
+                          string.Equals(item.QuestBundlePath, bundle, StringComparison.OrdinalIgnoreCase)
+            ? null
+            : item.QuestBundlePath;
+
         IsBundleUploading = true;
         _bundleUpload = new CancellationTokenSource();
         ReuploadBundleStatus = "Preparing the bundle…";
@@ -3050,27 +3104,29 @@ public sealed partial class MainViewModel
                 ReuploadBundlePublic ? "public" : "private",
                 progress,
                 _bundleUpload.Token,
-                item.HasQuestBundle ? item.QuestBundlePath : null,
-                string.IsNullOrWhiteSpace(item.UnityVersion) ? VrcFileUpload.DefaultUnityVersion : item.UnityVersion,
+                questBundle,
+                item.UnityVersion,
                 item.QuestUnityVersion,
-                waitForScan: true);
+                primaryPlatform);
 
             item.IsReuploaded = true;
-            if (_reuploadBackup is not null)
+            if (_reuploadBackup is not null && !string.IsNullOrWhiteSpace(CurrentUser?.Id))
             {
-                AvatarBackupService.SetReuploaded(_reuploadBackup, item.Id, true);
+                AvatarBackupService.MarkRestoredOn(_reuploadBackup, item.Id, CurrentUser.Id);
             }
+
+            const string stays = " It stays in this backup, so it can be restored onto another account too.";
 
             if (!string.IsNullOrWhiteSpace(result.AvatarId))
             {
                 var target = new ReuploadTargetAvatar(result.AvatarId, name, item.ImagePath);
                 ReuploadTargetAvatars.Insert(0, target);
                 ReuploadTargetAvatar = target;
-                ReuploadBundleStatus = $"Uploaded \"{name}\" as a new avatar: {result.AvatarId}" + ScanVerdictNote(result.ScanStatus);
+                ReuploadBundleStatus = $"Uploaded \"{name}\" as a new avatar: {result.AvatarId}.{stays}";
             }
             else
             {
-                ReuploadBundleStatus = $"Uploaded \"{name}\". Reload your avatars to see the new one." + ScanVerdictNote(result.ScanStatus);
+                ReuploadBundleStatus = $"Uploaded \"{name}\". Reload your avatars to see the new one.{stays}";
             }
 
             OnPropertyChanged(nameof(ReuploadSummaryText));
@@ -4026,18 +4082,20 @@ public sealed partial class MainViewModel
         var chosenTarget = _reuploadTarget?.AccountId;
         ReuploadDestinations.Clear();
         var signedIn = CurrentUser?.Id;
+        var seenIds = new HashSet<string>(StringComparer.Ordinal);
         if (CurrentUser is not null && !string.IsNullOrWhiteSpace(signedIn))
         {
             // First, always: it is the one place a restore can go right now.
             ReuploadDestinations.Add(new ReuploadAccountOption(
                 CurrentUser.Id, CurrentUser.DisplayName ?? string.Empty, IsSignedIn: true));
+            seenIds.Add(CurrentUser.Id);
         }
 
         if (MultiAccountViewModel?.Accounts is { } accounts)
         {
             foreach (var account in accounts)
             {
-                if (string.Equals(account.Id, signedIn, StringComparison.Ordinal))
+                if (string.IsNullOrWhiteSpace(account.Id) || !seenIds.Add(account.Id))
                 {
                     continue;
                 }
@@ -4052,12 +4110,17 @@ public sealed partial class MainViewModel
                              string.Equals(source.AccountId, signedIn, StringComparison.Ordinal))
                          ?? ReuploadSources.FirstOrDefault();
 
-        // The signed-in account comes first in this list and is the only one that can take a
-        // restore now, so it wins; a pick is kept when nobody is signed in.
-        _reuploadTarget = ReuploadDestinations.FirstOrDefault(destination => destination.IsSignedIn)
-                          ?? ReuploadDestinations.FirstOrDefault(destination =>
-                              string.Equals(destination.AccountId, chosenTarget, StringComparison.Ordinal))
-                          ?? ReuploadDestinations.FirstOrDefault();
+        // The reader's pick is kept while that account is still listed: every refresh used
+        // to snap back to the signed-in account, which made choosing another one impossible.
+        // A real account switch still moves the pick to the account that is signed in now.
+        var sessionChanged = !string.Equals(_reuploadSessionForTarget, signedIn, StringComparison.Ordinal);
+        _reuploadSessionForTarget = signedIn;
+        var kept = ReuploadDestinations.FirstOrDefault(destination =>
+            string.Equals(destination.AccountId, chosenTarget, StringComparison.Ordinal));
+        var current = ReuploadDestinations.FirstOrDefault(destination => destination.IsSignedIn);
+        _reuploadTarget = !sessionChanged && kept is not null
+            ? kept
+            : current ?? kept ?? ReuploadDestinations.FirstOrDefault();
 
         OnPropertyChanged(nameof(HasReuploadBackups));
         OnPropertyChanged(nameof(ReuploadSource));
@@ -4066,6 +4129,7 @@ public sealed partial class MainViewModel
         OnPropertyChanged(nameof(ReuploadTargetText));
         OnPropertyChanged(nameof(ReuploadAccountMatches));
         OnPropertyChanged(nameof(ShowReuploadSignIn));
+        OnPropertyChanged(nameof(ReuploadRestorePlanText));
         OnPropertyChanged(nameof(CanApplyAvatarUpload));
         OnPropertyChanged(nameof(CanUploadBundle));
         ApplyAvatarUploadCommand.RaiseCanExecuteChanged();
@@ -4103,16 +4167,32 @@ public sealed partial class MainViewModel
 
     private void RefreshReuploadItems()
     {
+        // The row the reader is on is kept across a refresh: a restore marks an avatar
+        // without removing it, and jumping back to the first one made it look gone.
+        var shownId = CurrentReupload?.Id;
         ReuploadItems.Clear();
         if (_reuploadBackup is not null)
         {
-            foreach (var entry in _reuploadBackup.Avatars.OrderBy(item => item.Reuploaded).ThenBy(item => item.Name))
+            foreach (var entry in _reuploadBackup.Avatars.OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase))
             {
                 ReuploadItems.Add(new UploadedAvatarItem(entry));
             }
         }
 
-        ReuploadIndex = 0;
+        var shown = 0;
+        if (!string.IsNullOrWhiteSpace(shownId))
+        {
+            for (var index = 0; index < ReuploadItems.Count; index++)
+            {
+                if (string.Equals(ReuploadItems[index].Id, shownId, StringComparison.Ordinal))
+                {
+                    shown = index;
+                    break;
+                }
+            }
+        }
+
+        ReuploadIndex = shown;
         OnPropertyChanged(nameof(HasReuploadItems));
         OnPropertyChanged(nameof(ReuploadSummaryText));
         OnPropertyChanged(nameof(CurrentReupload));

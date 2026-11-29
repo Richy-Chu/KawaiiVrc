@@ -394,6 +394,108 @@ public sealed class AvatarBundleRestoreTests
         }
     }
 
+    /// <summary>A real UnityFS header: signature, big-endian format, then the editor version.</summary>
+    private static byte[] UnityFsHeader(string unityVersion)
+    {
+        using var stream = new MemoryStream();
+        stream.Write("UnityFS\0"u8);
+        stream.Write(new byte[] { 0, 0, 0, 6 });
+        var text = System.Text.Encoding.ASCII.GetBytes(unityVersion);
+        stream.Write(text);
+        stream.WriteByte(0);
+        stream.Write(text);
+        stream.WriteByte(0);
+        return stream.ToArray();
+    }
+
+    [Fact]
+    public void TheBundleHeaderDecidesTheUnityVersionARestoreSends()
+    {
+        // A hard-coded default describes every restore as the same build. The file itself
+        // says which Unity made it, so that is what the avatar record is told.
+        var path = Path.Combine(Path.GetTempPath(), "kawaiivrc-" + Guid.NewGuid().ToString("N") + ".vrca");
+        try
+        {
+            File.WriteAllBytes(path, UnityFsHeader("2019.4.31f1"));
+
+            Assert.Equal("2019.4.31f1", VrcFileUpload.ReadBundleUnityVersion(path));
+            Assert.Equal("2019.4.31f1", VrcFileUpload.UnityVersionFor(path, "2022.3.22f1"));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void ARecordedUnityVersionIsUsedWhenTheBundleHasNoReadableHeader()
+    {
+        Assert.Equal("2022.3.22f1", VrcFileUpload.UnityVersionFor(null, "2022.3.22f1"));
+        Assert.Equal(
+            VrcFileUpload.DefaultUnityVersion,
+            VrcFileUpload.UnityVersionFor(null, string.Empty));
+    }
+
+    [Fact]
+    public void AFileThatIsNotAUnityBundleDoesNotBecomeAVersion()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "kawaiivrc-" + Guid.NewGuid().ToString("N") + ".vrca");
+        try
+        {
+            File.WriteAllBytes(path, System.Text.Encoding.ASCII.GetBytes("not a bundle at all"));
+
+            Assert.Null(VrcFileUpload.ReadBundleUnityVersion(path));
+            Assert.Equal(
+                VrcFileUpload.DefaultUnityVersion,
+                VrcFileUpload.UnityVersionFor(path, "not-a-version"));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Theory]
+    [InlineData("Neko (Quest) - Kawaii.vrca", "android")]
+    [InlineData("Neko (PC) - Kawaii.vrca", "standalonewindows")]
+    [InlineData("Avatar - Neko - Asset bundle - 2022.3.22f1-android.vrca", "android")]
+    [InlineData("Avatar - Neko - Asset bundle - 2022.3.22f1-standalonewindows.vrca", "standalonewindows")]
+    public void ABundleFileNameSaysWhichPlatformItIs(string file, string platform)
+    {
+        Assert.Equal(platform, VrcFileUpload.PlatformForBundleFile(file));
+    }
+
+    [Fact]
+    public void ANameWithoutAPlatformKeepsTheFallback()
+    {
+        Assert.Equal(
+            VrcFileUpload.AndroidPlatform,
+            VrcFileUpload.PlatformForBundleFile("avatar.vrca", VrcFileUpload.AndroidPlatform));
+        Assert.Equal(
+            VrcFileUpload.PcPlatform,
+            VrcFileUpload.PlatformForBundleFile("avatar.vrca"));
+    }
+
+    [Fact]
+    public void AnAvatarIsMarkedPerAccountAndStaysInTheBackup()
+    {
+        // Restoring onto one account must not remove the entry: another account still needs
+        // it, and a second run on the same account must not make a duplicate.
+        var backup = new UploadedAvatarBackup { AccountId = "usr_marks" };
+        backup.Avatars.Add(Entry("avtr_marks", "Neko"));
+        var entry = backup.Avatars.Single();
+
+        Assert.True(AvatarBackupService.MarkRestoredOn(backup, "avtr_marks", "usr_a", writeIndex: false));
+
+        Assert.True(entry.WasRestoredOn("usr_a"));
+        Assert.False(entry.WasRestoredOn("usr_b"));
+        Assert.False(entry.WasRestoredOn(null));
+        Assert.Single(backup.Avatars);
+
+        var roundTrip = JsonSerializer.Deserialize<UploadedAvatarBackup>(JsonSerializer.Serialize(backup))!;
+        Assert.True(roundTrip.Avatars.Single().WasRestoredOn("usr_a"));
+    }
+
     [Fact]
     public async Task BackingUpAgainKeepsTheBundlesAlreadySaved()
     {
