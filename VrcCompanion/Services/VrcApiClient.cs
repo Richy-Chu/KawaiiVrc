@@ -4173,9 +4173,7 @@ public sealed class VrcApiClient : IDisposable
             {
                 var url = await StartFilePartAsync(fileId, version, fileType, null, cancellationToken).ConfigureAwait(false);
                 using var stream = openRange(0, length);
-                using var content = new StreamContent(stream);
-                content.Headers.ContentMD5 = Convert.FromBase64String(md5);
-                content.Headers.ContentType = new MediaTypeHeaderValue(contentType);
+                using var content = VrcFileUpload.CreateUploadContent(stream, length, md5, contentType);
                 await PutToUploadUrlAsync(url, content, cancellationToken).ConfigureAwait(false);
                 await FinishFilePartAsync(fileId, version, fileType, null, cancellationToken).ConfigureAwait(false);
                 return;
@@ -4195,7 +4193,7 @@ public sealed class VrcApiClient : IDisposable
             cancellationToken.ThrowIfCancellationRequested();
             var url = await StartFilePartAsync(fileId, version, fileType, part.Number, cancellationToken).ConfigureAwait(false);
             using (var stream = openRange(part.Offset, part.Length))
-            using (var content = new StreamContent(stream, (int)part.Length))
+            using (var content = VrcFileUpload.CreateUploadContent(stream, part.Length))
             {
                 var etag = await PutToUploadUrlAsync(url, content, cancellationToken).ConfigureAwait(false);
                 if (!string.IsNullOrWhiteSpace(etag))

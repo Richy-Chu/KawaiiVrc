@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.IO;
+using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 
@@ -196,6 +198,34 @@ public static class VrcFileUpload
         }
 
         return payload;
+    }
+
+    /// <summary>
+    /// The body of one PUT to a presigned upload URL. S3 answers 501 "a header you provided
+    /// implies functionality that is not implemented" (Header: Transfer-Encoding) to a chunked
+    /// upload, and a sliced stream cannot report its own size, so the length is always declared
+    /// here. Every upload body goes through this; the multipart path passes no checksum or type
+    /// because only its bytes are signed.
+    /// </summary>
+    public static HttpContent CreateUploadContent(
+        Stream stream,
+        long length,
+        string? md5Base64 = null,
+        string? contentType = null)
+    {
+        var content = new StreamContent(stream);
+        content.Headers.ContentLength = length;
+        if (!string.IsNullOrWhiteSpace(md5Base64))
+        {
+            content.Headers.ContentMD5 = Convert.FromBase64String(md5Base64);
+        }
+
+        if (!string.IsNullOrWhiteSpace(contentType))
+        {
+            content.Headers.ContentType = new MediaTypeHeaderValue(contentType);
+        }
+
+        return content;
     }
 
     /// <summary>

@@ -189,6 +189,56 @@ public sealed class AvatarBundleRestoreTests
     }
 
     [Fact]
+    public async Task AnUploadBodyDeclaresItsLengthInsteadOfGoingChunked()
+    {
+        // S3 answers 501 "a header you provided implies functionality that is not implemented"
+        // (Header: Transfer-Encoding) to a chunked PUT, and a sliced bundle cannot say its size.
+        await using var stream = new MemoryStream(new byte[8]);
+        using var content = VrcFileUpload.CreateUploadContent(stream, 8);
+
+        // A declared length is what stops HttpClient falling back to a chunked upload.
+        Assert.Equal(8, content.Headers.ContentLength);
+    }
+
+    [Fact]
+    public async Task AWholeFileUploadKeepsItsChecksumAndType()
+    {
+        await using var stream = new MemoryStream(new byte[8]);
+        var md5 = Convert.ToBase64String(System.Security.Cryptography.MD5.HashData(new byte[8]));
+        using var content = VrcFileUpload.CreateUploadContent(stream, 8, md5, "application/x-avatar");
+
+        Assert.Equal(md5, Convert.ToBase64String(content.Headers.ContentMD5!));
+        Assert.Equal("application/x-avatar", content.Headers.ContentType!.MediaType);
+        Assert.Equal(8, content.Headers.ContentLength);
+    }
+
+    [Fact]
+    public void EveryUploadBodyGoesThroughTheContentThatDeclaresItsLength()
+    {
+        var source = File.ReadAllText(SourceFile("VrcCompanion", "Services", "VrcApiClient.cs"));
+
+        Assert.DoesNotContain("new StreamContent(", source, StringComparison.Ordinal);
+        Assert.Contains("VrcFileUpload.CreateUploadContent(", source, StringComparison.Ordinal);
+    }
+
+    private static string SourceFile(params string[] parts)
+    {
+        for (var directory = new DirectoryInfo(AppContext.BaseDirectory);
+             directory is not null;
+             directory = directory.Parent)
+        {
+            var candidate = Path.Combine(new[] { directory.FullName }.Concat(parts).ToArray());
+            if (File.Exists(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        throw new FileNotFoundException(
+            $"Could not find {string.Join('/', parts)} above {AppContext.BaseDirectory}.");
+    }
+
+    [Fact]
     public void TheUploadTargetsTheLatestVersionNotTheFilesCreationEntry()
     {
         // POST file/{id} answers with the whole file: version 0 is the record's own creation
