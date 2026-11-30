@@ -12,7 +12,7 @@ newer SDK may be the local default: to check SDK 8 compatibility, write a `globa
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.200**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.201**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -128,6 +128,19 @@ file inline and never freed it.
 
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
+
+### What 1.0.201 changed
+
+- **Step 1 of the restore window is a row per backup with its own button, not a dropdown.** The
+  ComboBox showed every backup, but choosing the other account's one left the first selected, so a
+  backup could be listed and still unreachable. `ReuploadSources` is an
+  `ObservableCollection<ReuploadBackupOption>` now (account id, name, counts, saved time, `IsSelected`,
+  `ActionLabel`), `UseReuploadSourceCommand` sets `ReuploadSource` and `SyncReuploadSourceSelection`
+  marks exactly the row on screen. Two folders describing one account are listed once (newest
+  `SavedAt`). **Do not put the backup choice back behind a dropdown or a hidden command** - it is the
+  same failure step 2 had in 1.0.198.
+- **Tests: 1350.** `ReuploadBackupListTests` reads the step-1 block out of `MainWindow.xaml` and
+  refuses a `ComboBox` or a `SelectedItem` binding there, and pins the row's label, counts and date.
 
 ### What 1.0.200 changed
 

@@ -3094,12 +3094,48 @@
                                                                        Style="{StaticResource MutedText}"
                                                                        TextWrapping="Wrap"
                                                                        Margin="0,3,0,6" />
-                                                            <ComboBox ItemsSource="{Binding ReuploadSources}"
-                                                                      SelectedItem="{Binding ReuploadSource, Mode=TwoWay}"
-                                                                      DisplayMemberPath="Label"
-                                                                      Margin="0,0,0,4"
-                                                                      MinHeight="32"
-                                                                      Visibility="{Binding HasReuploadBackups, Converter={StaticResource BoolToVis}}" />
+                                                            <!-- One row per saved backup with its own button, like step 2.
+                                                                 It was a dropdown, and picking the other account's backup
+                                                                 in it did not change what was on screen. -->
+                                                            <ItemsControl ItemsSource="{Binding ReuploadSources}"
+                                                                          Margin="0,2,0,4"
+                                                                          Visibility="{Binding HasReuploadBackups, Converter={StaticResource BoolToVis}}">
+                                                                <ItemsControl.ItemTemplate>
+                                                                    <DataTemplate>
+                                                                        <Border Background="{StaticResource InputBrush}"
+                                                                                BorderBrush="{StaticResource SoftBorderBrush}"
+                                                                                BorderThickness="1"
+                                                                                CornerRadius="9"
+                                                                                Padding="10,7"
+                                                                                Margin="0,0,0,5">
+                                                                            <Grid>
+                                                                                <Grid.ColumnDefinitions>
+                                                                                    <ColumnDefinition Width="*" />
+                                                                                    <ColumnDefinition Width="Auto" />
+                                                                                </Grid.ColumnDefinitions>
+                                                                                <StackPanel Margin="0,0,8,0">
+                                                                                    <TextBlock Text="{Binding DisplayName}"
+                                                                                               FontSize="12"
+                                                                                               FontWeight="SemiBold"
+                                                                                               TextTrimming="CharacterEllipsis" />
+                                                                                    <TextBlock Text="{Binding RowHint}"
+                                                                                               FontSize="9.5"
+                                                                                               Foreground="{StaticResource MutedBrush}"
+                                                                                               TextWrapping="Wrap" />
+                                                                                </StackPanel>
+                                                                                <Button Grid.Column="1"
+                                                                                        Style="{StaticResource SecondaryButton}"
+                                                                                        Content="{Binding ActionLabel}"
+                                                                                        Padding="11,4"
+                                                                                        FontSize="10.5"
+                                                                                        VerticalAlignment="Center"
+                                                                                        Command="{Binding DataContext.UseReuploadSourceCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                                                        CommandParameter="{Binding}" />
+                                                                            </Grid>
+                                                                        </Border>
+                                                                    </DataTemplate>
+                                                                </ItemsControl.ItemTemplate>
+                                                            </ItemsControl>
                                                             <TextBlock Text="{Binding ReuploadSourceText}"
                                                                        Style="{StaticResource MutedText}"
                                                                        TextWrapping="Wrap" />

@@ -200,6 +200,8 @@ public sealed partial class MainViewModel
             SwitchReuploadAccountAsync, () => ShowReuploadSignIn && !IsReuploadSwitching));
         UseReuploadAccountCommand = Track(new RelayCommand<ReuploadAccountOption>(
             UseReuploadAccount, option => option is not null && !IsReuploadSwitching));
+        UseReuploadSourceCommand = Track(new RelayCommand<ReuploadBackupOption>(
+            UseReuploadSource, option => option is not null));
         CancelBundleUploadCommand = Track(new RelayCommand(CancelBundleUpload, () => IsBundleUploading));
         SaveCurrentBundleCommand = Track(new AsyncRelayCommand(SaveCurrentBundleAsync, () => !IsBundleUploading && CurrentReupload is not null));
         RestoreAllBundlesCommand = Track(new AsyncRelayCommand(RestoreAllBundlesAsync, () => !IsBundleUploading && !IsBusy && HasReuploadItems));
@@ -2051,7 +2053,12 @@ public sealed partial class MainViewModel
     public ObservableCollection<UploadedAvatarItem> ReuploadItems { get; } = new();
 
     /// <summary>Every backup on this computer: the "restore from" picker.</summary>
-    public ObservableCollection<ReuploadAccountOption> ReuploadSources { get; } = new();
+    /// <summary>
+    /// Every avatar backup on this computer, one row each with its own button. It used to be
+    /// a dropdown, which needed a selection and a close to line up: the reader could open it,
+    /// see the other backup listed and end up with the old one still chosen.
+    /// </summary>
+    public ObservableCollection<ReuploadBackupOption> ReuploadSources { get; } = new();
 
     /// <summary>Accounts a restore can be aimed at: the app's own saved sessions.</summary>
     public ObservableCollection<ReuploadAccountOption> ReuploadDestinations { get; } = new();
@@ -2059,7 +2066,7 @@ public sealed partial class MainViewModel
     private UploadedAvatarBackup? _reuploadBackup;
     private int _reuploadIndex;
     private bool _isReuploadOpen;
-    private ReuploadAccountOption? _reuploadSource;
+    private ReuploadBackupOption? _reuploadSource;
     private ReuploadAccountOption? _reuploadTarget;
     private string? _reuploadSessionForTarget;
 
@@ -2075,16 +2082,41 @@ public sealed partial class MainViewModel
     /// account chosen in <see cref="ReuploadTarget"/>, which is how the avatars of a lost
     /// account come back on a new or different one.
     /// </summary>
-    public ReuploadAccountOption? ReuploadSource
+    public ReuploadBackupOption? ReuploadSource
     {
         get => _reuploadSource;
         set
         {
             if (SetProperty(ref _reuploadSource, value))
             {
+                SyncReuploadSourceSelection();
                 LoadReuploadBackupForSource();
             }
         }
+    }
+
+    /// <summary>Marks exactly one row as the one whose backup is on screen.</summary>
+    private void SyncReuploadSourceSelection()
+    {
+        foreach (var option in ReuploadSources)
+        {
+            option.IsSelected = ReferenceEquals(option, _reuploadSource) ||
+                                (option.AccountId.Length > 0 &&
+                                 string.Equals(option.AccountId, _reuploadSource?.AccountId, StringComparison.Ordinal));
+        }
+    }
+
+    /// <summary>One button per saved backup in step 1: it selects that backup and shows it.</summary>
+    public RelayCommand<ReuploadBackupOption> UseReuploadSourceCommand { get; private set; } = null!;
+
+    private void UseReuploadSource(ReuploadBackupOption? option)
+    {
+        if (option is null)
+        {
+            return;
+        }
+
+        ReuploadSource = option;
     }
 
     public bool HasReuploadBackups => ReuploadSources.Count > 0;
@@ -4384,6 +4416,7 @@ public sealed partial class MainViewModel
         }
 
         _reuploadSource = source;
+        SyncReuploadSourceSelection();
         OnPropertyChanged(nameof(ReuploadSource));
         OnPropertyChanged(nameof(ReuploadSourceText));
     }
@@ -4413,10 +4446,17 @@ public sealed partial class MainViewModel
     {
         var chosenSource = _reuploadSource?.AccountId;
         ReuploadSources.Clear();
-        foreach (var saved in AvatarBackupService.ListBackups())
+
+        // One row per account, newest backup first. Two folders can describe the same account
+        // (a second run before this version kept its own), and the list used to show both as
+        // identical rows - the newer one is the one a restore wants.
+        foreach (var saved in AvatarBackupService.ListBackups()
+                     .GroupBy(backup => backup.AccountId, StringComparer.Ordinal)
+                     .Select(group => group.OrderByDescending(backup => backup.SavedAt).First())
+                     .OrderByDescending(backup => backup.SavedAt))
         {
-            ReuploadSources.Add(new ReuploadAccountOption(
-                saved.AccountId, saved.DisplayName, saved.AvatarCount, saved.BundleCount));
+            ReuploadSources.Add(new ReuploadBackupOption(
+                saved.AccountId, saved.DisplayName, saved.AvatarCount, saved.BundleCount, saved.SavedAt));
         }
 
         var chosenTarget = _reuploadTarget?.AccountId;
@@ -4474,6 +4514,7 @@ public sealed partial class MainViewModel
             ? kept
             : current ?? kept ?? ReuploadDestinations.FirstOrDefault();
 
+        SyncReuploadSourceSelection();
         OnPropertyChanged(nameof(HasReuploadBackups));
         OnPropertyChanged(nameof(ReuploadSource));
         OnPropertyChanged(nameof(ReuploadSourceText));
@@ -4945,6 +4986,69 @@ public sealed record SocialRangeOption(int Days, string Label);
 /// One row of the restore helper: either a backup this computer holds ("restore from")
 /// or an account a restore can be aimed at ("into").
 /// </summary>
+/// <summary>
+/// One saved avatar backup in step 1. A row of its own with a button, because a dropdown
+/// made choosing another account's backup a selection plus a close that could miss.
+/// </summary>
+public sealed class ReuploadBackupOption : ViewModelBase
+{
+    private bool _isSelected;
+
+    public ReuploadBackupOption(
+        string accountId,
+        string displayName,
+        int avatarCount,
+        int bundleCount,
+        DateTimeOffset savedAt)
+    {
+        AccountId = accountId;
+        DisplayName = displayName;
+        AvatarCount = avatarCount;
+        BundleCount = bundleCount;
+        SavedAt = savedAt;
+    }
+
+    public string AccountId { get; }
+
+    public string DisplayName { get; }
+
+    public int AvatarCount { get; }
+
+    public int BundleCount { get; }
+
+    public DateTimeOffset SavedAt { get; }
+
+    /// <summary>The line under the name: what is in it and when it was saved.</summary>
+    public string RowHint
+    {
+        get
+        {
+            var counts = BundleCount > 0
+                ? $"{AvatarCount:N0} avatar(s), {BundleCount:N0} with a bundle"
+                : $"{AvatarCount:N0} avatar(s), none with a bundle";
+            return SavedAt == DateTimeOffset.MinValue
+                ? counts
+                : $"{counts} · saved {SavedAt.ToLocalTime():yyyy-MM-dd HH:mm}";
+        }
+    }
+
+    /// <summary>Whether this row is the backup on screen.</summary>
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set
+        {
+            if (SetProperty(ref _isSelected, value))
+            {
+                OnPropertyChanged(nameof(ActionLabel));
+            }
+        }
+    }
+
+    /// <summary>What the row's own button does, so a click is never a guess.</summary>
+    public string ActionLabel => IsSelected ? "Showing this backup" : "Use this backup";
+}
+
 public sealed record ReuploadAccountOption(
     string AccountId,
     string DisplayName,
