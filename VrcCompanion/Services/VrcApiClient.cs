@@ -129,12 +129,22 @@ public sealed class VrcApiClient : IDisposable
     /// </summary>
     internal static readonly string ProductUserAgent = BuildProductUserAgent();
 
-    private static string BuildProductUserAgent()
+    /// <summary>
+    /// avtrDB validates the contact in the user agent and refuses an address whose
+    /// domain cannot receive mail - and `vrccompanion.app` has no mail server, so
+    /// the app's usual contact is refused with "add proper contact information".
+    /// Its validator accepts the project's public repository, which is a contact
+    /// the app can actually answer at.
+    /// </summary>
+    internal static readonly string RepositoryUserAgent =
+        BuildProductUserAgent("https://github.com/Richy-Chu/KawaiiVrc");
+
+    private static string BuildProductUserAgent(string contact = "contact@vrccompanion.app")
     {
         var version = typeof(VrcApiClient).Assembly.GetName().Version is { } assemblyVersion
             ? $"{assemblyVersion.Major}.{assemblyVersion.Minor}.{assemblyVersion.Build}"
             : "1.0";
-        return $"KawaiiVrc/{version} (contact@vrccompanion.app)";
+        return $"KawaiiVrc/{version} ({contact})";
     }
 
     /// <summary>An upload client that identifies itself; the storage links check the user agent.</summary>
@@ -2684,7 +2694,144 @@ public sealed class VrcApiClient : IDisposable
     /// Federated search: the paged avtr.icu index plus every live VRCX-protocol
     /// provider, merged by avatar id.
     /// </summary>
-    public async Task<List<Avatar>> SearchAllCommunityAvatarsAsync(
+    public Task<List<Avatar>> SearchAllCommunityAvatarsAsync(
+        string query,
+        int limit = 25,
+        int providerLimit = 40,
+        IDictionary<string, int>? indexResults = null,
+        Action<string, IReadOnlyList<Avatar>>? onPartial = null,
+        CancellationToken cancellationToken = default,
+        IReadOnlyCollection<string>? providers = null)
+        => onPartial is null
+            ? SearchAllCommunityAvatarsRememberedAsync(
+                query, limit, providerLimit, indexResults, cancellationToken, providers)
+            : SearchAllCommunityAvatarsLiveAsync(
+                query, limit, providerLimit, indexResults, onPartial, cancellationToken, providers);
+
+    /// <summary>
+    /// Name lookups repeat: a row the indexes cannot identify is asked again on the
+    /// next feed refresh, and several rows often share one name. Without a short
+    /// memory the same handful of names went out dozens of times a minute, which is
+    /// what made avtr.icu answer 429 - and then an empty object - to every request,
+    /// including the Avatar Search browse that reported it as failed. A result is
+    /// remembered only when an index answered, so a total outage is retried at once
+    /// instead of being hidden for the whole window.
+    /// </summary>
+    private async Task<List<Avatar>> SearchAllCommunityAvatarsRememberedAsync(
+        string query,
+        int limit,
+        int providerLimit,
+        IDictionary<string, int>? indexResults,
+        CancellationToken cancellationToken,
+        IReadOnlyCollection<string>? providers)
+    {
+        var key = CommunitySearchKey(query, limit, providerLimit, providers);
+        Task<CommunitySearchAnswer> pending;
+        lock (_communitySearchGate)
+        {
+            if (_communitySearchMemory.TryGetValue(key, out var remembered) &&
+                DateTime.UtcNow - remembered.At < CommunitySearchMemoryDuration)
+            {
+                MergeIndexResults(indexResults, remembered.Probe);
+                return new List<Avatar>(remembered.Rows);
+            }
+
+            if (!_communitySearchInFlight.TryGetValue(key, out var running))
+            {
+                // The answer is shared, so it does not run under one caller's token:
+                // a cancelled row must not cancel the lookup another row waits on.
+                running = FetchCommunitySearchAsync(query, limit, providerLimit, providers);
+                _communitySearchInFlight[key] = running;
+                _ = running.ContinueWith(
+                    _ =>
+                    {
+                        lock (_communitySearchGate)
+                        {
+                            _communitySearchInFlight.Remove(key);
+                        }
+                    },
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+            }
+
+            pending = running;
+        }
+
+        var answer = await pending.WaitAsync(cancellationToken);
+        if (answer.Probe.Values.Any(count => count >= 0))
+        {
+            lock (_communitySearchGate)
+            {
+                _communitySearchMemory[key] = answer;
+                while (_communitySearchMemory.Count > CommunitySearchMemoryLimit)
+                {
+                    var oldest = _communitySearchMemory
+                        .OrderBy(entry => entry.Value.At)
+                        .First()
+                        .Key;
+                    _communitySearchMemory.Remove(oldest);
+                }
+            }
+        }
+
+        MergeIndexResults(indexResults, answer.Probe);
+        return new List<Avatar>(answer.Rows);
+    }
+
+    private async Task<CommunitySearchAnswer> FetchCommunitySearchAsync(
+        string query,
+        int limit,
+        int providerLimit,
+        IReadOnlyCollection<string>? providers)
+    {
+        var probe = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var rows = await SearchAllCommunityAvatarsLiveAsync(
+            query,
+            limit,
+            providerLimit,
+            probe,
+            onPartial: null,
+            CancellationToken.None,
+            providers);
+        return new CommunitySearchAnswer(DateTime.UtcNow, rows, probe);
+    }
+
+    /// <summary>
+    /// The same name, window and provider selection ask the same question; anything
+    /// else is a different answer and must not be served from the memory.
+    /// </summary>
+    private static string CommunitySearchKey(
+        string query,
+        int limit,
+        int providerLimit,
+        IReadOnlyCollection<string>? providers)
+        => $"{query.Trim().ToLowerInvariant()}|{limit}|{providerLimit}|" +
+           (providers is null
+               ? "all"
+               : string.Join(",", providers.OrderBy(name => name, StringComparer.OrdinalIgnoreCase)));
+
+    private sealed class CommunitySearchAnswer
+    {
+        public CommunitySearchAnswer(DateTime at, List<Avatar> rows, Dictionary<string, int> probe)
+        {
+            At = at;
+            Rows = rows;
+            Probe = probe;
+        }
+
+        public DateTime At { get; }
+
+        public List<Avatar> Rows { get; }
+
+        public Dictionary<string, int> Probe { get; }
+    }
+
+    /// <summary>
+    /// The federated request itself: every selected index is asked once, and each
+    /// source is published as soon as it answers (see the memory above for repeats).
+    /// </summary>
+    private async Task<List<Avatar>> SearchAllCommunityAvatarsLiveAsync(
         string query,
         int limit = 25,
         int providerLimit = 40,
@@ -3118,6 +3265,10 @@ public sealed class VrcApiClient : IDisposable
             {
                 request.Headers.TryAddWithoutValidation("User-Agent", "VRCX/2025.10.1");
             }
+            else if (string.Equals(name, "avtrDB", StringComparison.OrdinalIgnoreCase))
+            {
+                request.Headers.TryAddWithoutValidation("User-Agent", RepositoryUserAgent);
+            }
 
             using var response = await CommunityHttpForThisClient.SendAsync(request, cancellationToken);
             if (!response.IsSuccessStatusCode)
@@ -3227,33 +3378,98 @@ public sealed class VrcApiClient : IDisposable
         return results;
     }
 
-    /// <summary>Latest public avatars from the community index (browse view, paged by offset).</summary>
-    public Task<List<Avatar>> GetCommunityLatestAsync(
+    /// <summary>
+    /// Latest public avatars from AviSeek's catalogue feed: "every listed avatar,
+    /// paginated", sorted recent. It is the one public index that still serves a
+    /// paged browse list, which is why the browse tab reads from it instead of
+    /// avtr.icu (its API now answers an empty object to clients) and VRCNDb (a bot
+    /// challenge answers every request).
+    /// </summary>
+    public async Task<List<Avatar>> GetAviSeekRecentAsync(
         int limit = 50,
         int offset = 0,
         IDictionary<string, int>? indexResults = null,
         CancellationToken cancellationToken = default,
         IReadOnlyCollection<string>? providers = null)
-        => IncludesProvider(providers, "avtr.icu")
-            ? FetchCommunityAsync($"latest?limit={limit}&offset={offset}", cancellationToken, indexResults)
-            : Task.FromResult(new List<Avatar>());
+    {
+        var results = new List<Avatar>();
+        if (!IncludesProvider(providers, "AviSeek"))
+        {
+            return results;
+        }
 
-    /// <summary>
-    /// Latest public avatars from VRCNDb. An empty query is its newest-first
-    /// browse feed; pages use the same 1-based page counter as search.
-    /// </summary>
-    public Task<List<Avatar>> GetVrcndbLatestAsync(
-        int limit = 40,
-        int page = 1,
-        IDictionary<string, int>? indexResults = null,
-        CancellationToken cancellationToken = default,
-        IReadOnlyCollection<string>? providers = null)
-        => IncludesProvider(providers, "VRCNDb")
-            ? FetchVrcndbAsync(string.Empty, limit, page, cancellationToken, indexResults)
-            : Task.FromResult(new List<Avatar>());
+        try
+        {
+            using var response = await CommunityHttpForThisClient.GetAsync(
+                $"https://aviapi.vrchatlegends.com/api/avatars/all?sort=recent&limit={limit}&offset={offset}",
+                cancellationToken);
+            if (!response.IsSuccessStatusCode)
+            {
+                System.Diagnostics.Debug.WriteLine($"AviSeek latest: HTTP {(int)response.StatusCode}");
+                MarkIndexResult(indexResults, "AviSeek", -1);
+                return results;
+            }
+
+            using var document = ParseJsonBodyOrNull(
+                await ReadLimitedBodyAsync(response.Content, cancellationToken),
+                "AviSeek");
+            if (document is null ||
+                document.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object ||
+                !document.RootElement.TryGetProperty("avatars", out var array) ||
+                array.ValueKind != System.Text.Json.JsonValueKind.Array)
+            {
+                MarkIndexResult(indexResults, "AviSeek", -1);
+                return results;
+            }
+
+            foreach (var item in array.EnumerateArray())
+            {
+                var id = FirstString(item, "id", "avatarId", "vrchatAvatarId");
+                if (string.IsNullOrWhiteSpace(id) || !id.StartsWith("avtr_", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                var image = FirstString(item, "imageUrl", "thumbnailImageUrl") ?? string.Empty;
+                results.Add(new Avatar
+                {
+                    Id = id,
+                    Name = FirstString(item, "name", "avatarName") ?? id,
+                    AuthorId = FirstString(item, "authorId", "author_id") ?? string.Empty,
+                    AuthorName = FirstString(item, "authorName", "author_name") ?? "Community database",
+                    ImageUrl = image,
+                    ThumbnailImageUrl = FirstString(item, "thumbnailImageUrl", "imageUrl") ?? image,
+                    // The catalogue feed only lists public avatars; honour a status
+                    // when a row carries one so the privacy filter still has its say.
+                    ReleaseStatus = FirstString(item, "releaseStatus", "release_status") ?? "public",
+                    Description = FirstString(item, "description") ?? string.Empty,
+                    CreatedAt = FirstDate(item, "addedAt", "created_at") ?? default,
+                    UpdatedAt = FirstDate(item, "updatedAt", "updated_at") ?? default,
+                    Platform = StringList(item, "platforms", "platform"),
+                    Tags = StringList(item, "tags"),
+                    SourceName = "AviSeek"
+                });
+            }
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine(ex);
+            MarkIndexResult(indexResults, "AviSeek", -1);
+            return results;
+        }
+
+        MarkIndexResult(indexResults, "AviSeek", results.Count);
+        return results;
+    }
 
     // avtr.icu refuses a burst with 429. Without a cooldown every retry, page and
     // keystroke asked again and the request log filled with failures.
+    private static readonly TimeSpan CommunitySearchMemoryDuration = TimeSpan.FromMinutes(5);
+    private const int CommunitySearchMemoryLimit = 200;
+    private readonly object _communitySearchGate = new();
+    private readonly Dictionary<string, CommunitySearchAnswer> _communitySearchMemory = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Task<CommunitySearchAnswer>> _communitySearchInFlight = new(StringComparer.Ordinal);
+
     private DateTimeOffset _communityCooldownUntil;
     private static readonly TimeSpan CommunityCooldown = TimeSpan.FromSeconds(60);
 
@@ -3300,7 +3516,12 @@ public sealed class VrcApiClient : IDisposable
             var root = document.RootElement;
             if (root.ValueKind != System.Text.Json.JsonValueKind.Array)
             {
-                MarkIndexResult(indexResults, "avtr.icu", -1);
+                // An empty object is the index answering with no rows: avtr.icu's
+                // API now does that for every request instead of naming a failure.
+                // Anything else (an error or challenge document) stays a failure.
+                var emptyAnswer = root.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                                  !root.EnumerateObject().Any();
+                MarkIndexResult(indexResults, "avtr.icu", emptyAnswer ? 0 : -1);
                 return results;
             }
 

@@ -12,7 +12,7 @@ newer SDK may be the local default: to check SDK 8 compatibility, write a `globa
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.210**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.211**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -128,6 +128,44 @@ file inline and never freed it.
 
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
+
+### What 1.0.211 changed
+
+- **Avatar Search fills again, because it stopped flooding the index.** The browse feed asked
+  avtr.icu's `/latest` and VRCNDb, and neither answers any more: avtr.icu replies `429` and then an
+  empty `{}` once it decides a client is too busy, and VRCNDb's `db.vrcnext.com` sits behind a
+  Cloudflare challenge (`403 Just a moment...`, with browser headers too). Browsing reads AviSeek's
+  catalogue now (`/api/avatars/all?sort=recent&limit&offset`, about 592k avatars, verified at 50
+  rows a page), and the status line names AviSeek instead of the two failing feeds. **Do not put
+  the browse back on avtr.icu alone:** it is alive, and a single request to it works, but it
+  throttles on volume.
+- **The volume was ours.** `requests.log` held 20-31 `GET search?…&limit=50` calls every 30 s,
+  sustained for the length of the run, with the same names repeated (`test` ten times, `???`
+  seven). `HydrateAvatarNamesAsync` re-queues the newest rows on every refresh,
+  `QueueLoggedAvatarLookup` only deduplicated while a lookup was in flight
+  (`_loggedAvatarLookups.Remove` runs in `finally`), and each attempt read VRChat's record for the
+  row's saved id and then asked every index by name. A row whose saved id belongs to a different
+  avatar and whose name no index lists can never be identified, and it was re-asked on every pass.
+- **A row that answered is settled.** `ActivityFeedViewModel` keeps `_settledAvatarRows`, keyed by
+  row id, saved avatar id, name and creator, and `QueueLoggedAvatarLookup` returns for a settled
+  row. `ResolveLoggedAvatarAsync` settles in `finally` unless the attempt threw - a failed request
+  is not an answer and keeps its turn - and a late creator changes the key, so
+  `ApplyLoggedAvatarAuthor` still gets its one new attempt. The set is cleared by an account switch
+  and by `Reset`. **Do not remove the settle to make a row retry:** retrying is what got the index
+  to refuse the whole app.
+- **Repeated name lookups are remembered in `VrcApiClient` too.** `SearchAllCommunityAvatarsAsync`
+  keeps an answer per name, limit and provider selection for 5 minutes, coalescing identical
+  in-flight calls, but only when an index actually answered. The Avatar Search page passes
+  `onPartial` and always asks live, so its results are never stale.
+- **avtrDB takes the app's user agent again.** Its validator refuses `contact@vrccompanion.app`
+  ("Please add proper contact information"; the domain has no MX) and accepts the project URL, so
+  `FetchVrcxProviderAsync` sends `RepositoryUserAgent` for avtrDB only.
+- **Tests: 1391.** `ARowThatCanNeverBeIdentifiedIsNotReadAgainOnTheNextPass`
+  (`ActivityFeedSnapshotTests`) counts resolutions that started and requires one after two
+  hydration passes; it fails on the previous code with "Expected: 1, Actual: 2".
+  `RepeatedNameLookupsAskTheIndexesOnceAndKeepTheirOwnProbe` and
+  `StreamingSearchesAlwaysAskTheIndexes` (`AvatarViewModelBrowseTests`) pin the memory and that the
+  streaming path bypasses it.
 
 ### What 1.0.210 changed
 

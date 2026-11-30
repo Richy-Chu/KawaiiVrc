@@ -90,19 +90,19 @@ public class FetchGuardTests
     }
 
     [Fact]
-    public async Task BrowseFetch_HtmlBody_ReturnsNothingAndMarksAvtrIcuFailed()
+    public async Task BrowseFetch_HtmlBody_ReturnsNothingAndMarksAviSeekFailed()
     {
-        // Browse (the /latest call) must report the failing index too, not show "0".
+        // Browse (the catalogue feed) must report the failing index too, not show "0".
         TestHooks.UseCommunityHandler(new HtmlHandler(CapturedHtml()));
         try
         {
             var api = new VrcApiClient();
             var results = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
-            var rows = await api.GetCommunityLatestAsync(50, 0, results);
+            var rows = await api.GetAviSeekRecentAsync(50, 0, results);
 
             Assert.Empty(rows);
-            Assert.True(results.TryGetValue("avtr.icu", out var outcome));
+            Assert.True(results.TryGetValue("AviSeek", out var outcome));
             Assert.Equal(-1, outcome);
         }
         finally
@@ -185,13 +185,13 @@ public class FetchGuardTests
     public void FailedBrowse_IsNotTreatedAsLoadedSoItRetriesAndClears()
     {
         Assert.False(AvatarViewModel.BrowseFetchSucceeded(
-            new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["avtr.icu"] = -1 }));
+            new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["AviSeek"] = -1 }));
 
         Assert.True(AvatarViewModel.BrowseFetchSucceeded(
-            new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["avtr.icu"] = 50 }));
+            new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["AviSeek"] = 50 }));
 
         Assert.True(AvatarViewModel.BrowseFetchSucceeded(
-            new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["avtr.icu"] = 0 }));
+            new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["AviSeek"] = 0 }));
 
         Assert.True(AvatarViewModel.BrowseFetchSucceeded(
             new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)));

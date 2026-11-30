@@ -56,11 +56,13 @@ public class AvatarViewModelBrowseTests
             CancellationToken cancellationToken)
         {
             Requests++;
-            // VRCNDb answers with {results:[...]}; every other index with a bare array.
+            // VRCNDb answers with {results:[...]} and AviSeek's catalogue feed with
+            // {avatars:[...]}; every other index answers with a bare array.
             var isVrcndb = request.RequestUri?.Host.Contains("vrcnext", StringComparison.OrdinalIgnoreCase) == true;
+            var isAviSeekCatalog = request.RequestUri?.AbsolutePath.Contains("/api/avatars/all", StringComparison.Ordinal) == true;
             var body = Html
                 ? CapturedHtml
-                : isVrcndb ? "{\"results\":" + Json + "}" : Json;
+                : isAviSeekCatalog ? "{\"avatars\":" + Json + "}" : isVrcndb ? "{\"results\":" + Json + "}" : Json;
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
                 RequestMessage = request,
@@ -108,14 +110,14 @@ public class AvatarViewModelBrowseTests
 
             vm.BrowseCatalog();
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
-            Assert.Contains("avtr.icu failed", vm.CommunityStatusText);
+            Assert.Contains("AviSeek failed", vm.CommunityStatusText);
 
             // Index recovers, then the refresh must replace the failure, not keep it.
             handler.Html = false;
             vm.RefreshBrowseCommand.Execute(null);
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
 
-            Assert.Contains("avtr.icu 2", vm.CommunityStatusText);
+            Assert.Contains("AviSeek 2", vm.CommunityStatusText);
             Assert.DoesNotContain("failed", vm.CommunityStatusText);
         }
         finally
@@ -137,31 +139,31 @@ public class AvatarViewModelBrowseTests
             vm.BrowseCatalog();
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
 
-            Assert.Contains("avtr.icu failed", vm.CommunityStatusText);
-            // Page 1 asks both browse indexes (avtr.icu and VRCNDb) together.
-            Assert.Equal(2, handler.Requests);
+            Assert.Contains("AviSeek failed", vm.CommunityStatusText);
+            // Page 1 asks the one browse index.
+            Assert.Equal(1, handler.Requests);
 
             // Inside the 30 s cooldown, opening the tab again must not hit the index.
             vm.BrowseCatalog();
             vm.BrowseCatalog();
-            Assert.Equal(2, handler.Requests);
+            Assert.Equal(1, handler.Requests);
 
             // Once the cooldown passes, the next activation retries exactly once.
             now = now.AddSeconds(31);
             vm.BrowseCatalog();
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
-            Assert.Equal(4, handler.Requests);
-            Assert.Contains("avtr.icu failed", vm.CommunityStatusText);
+            Assert.Equal(2, handler.Requests);
+            Assert.Contains("AviSeek failed", vm.CommunityStatusText);
 
             // A second failure doubles the wait: 31 s is no longer enough, 61 s is.
             now = now.AddSeconds(31);
             vm.BrowseCatalog();
-            Assert.Equal(4, handler.Requests);
+            Assert.Equal(2, handler.Requests);
 
             now = now.AddSeconds(30);
             vm.BrowseCatalog();
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
-            Assert.Equal(6, handler.Requests);
+            Assert.Equal(3, handler.Requests);
         }
         finally
         {
@@ -183,7 +185,7 @@ public class AvatarViewModelBrowseTests
             vm.BrowseCatalog();
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
 
-            Assert.Contains("avtr.icu failed", vm.CommunityStatusText);
+            Assert.Contains("AviSeek failed", vm.CommunityStatusText);
             Assert.Contains("retrying in 30s", vm.CommunityStatusText);
 
             // The status reads the clock, so it counts down instead of freezing.
@@ -226,7 +228,7 @@ public class AvatarViewModelBrowseTests
                 now = now.AddSeconds(1);
                 vm.BrowseCatalog();
                 await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
-                Assert.Equal(before + 2, handler.Requests);
+                Assert.Equal(before + 1, handler.Requests);
             }
 
             // A seventh failure would have been 480 s without the cap.
@@ -251,7 +253,7 @@ public class AvatarViewModelBrowseTests
             var vm = new AvatarViewModel(new VrcApiClient());
             vm.BrowseCatalog();
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
-            Assert.Equal(2, handler.Requests);
+            Assert.Equal(1, handler.Requests);
             Assert.Contains("retrying in 30s", vm.CommunityStatusText);
 
             // No tab switch: the countdown reaching zero is what triggers the retry.
@@ -259,8 +261,8 @@ public class AvatarViewModelBrowseTests
             TestHooks.PumpBrowseBackoff(vm);
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
 
-            Assert.Equal(4, handler.Requests);
-            Assert.Contains("avtr.icu failed", vm.CommunityStatusText);
+            Assert.Equal(2, handler.Requests);
+            Assert.Contains("AviSeek failed", vm.CommunityStatusText);
             Assert.Contains("retrying in 60s", vm.CommunityStatusText);
         }
         finally
@@ -290,7 +292,7 @@ public class AvatarViewModelBrowseTests
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
 
             Assert.Equal(2, vm.GlobalResults.Count);
-            Assert.Contains("avtr.icu 2", vm.CommunityStatusText);
+            Assert.Contains("AviSeek 2", vm.CommunityStatusText);
             Assert.DoesNotContain("retrying", vm.CommunityStatusText);
         }
         finally
@@ -312,20 +314,20 @@ public class AvatarViewModelBrowseTests
             var vm = new AvatarViewModel(new VrcApiClient());
             vm.BrowseCatalog();
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
-            Assert.Equal(2, handler.Requests);
+            Assert.Equal(1, handler.Requests);
 
             // Search owns the tab: a browse retry would replace its results.
             vm.GlobalSearchTerm = "cat";
             now = now.AddSeconds(30);
             TestHooks.PumpBrowseBackoff(vm);
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
-            Assert.Equal(2, handler.Requests);
+            Assert.Equal(1, handler.Requests);
 
             // Once the search is cleared the next tick catches up and retries.
             vm.GlobalSearchTerm = string.Empty;
             TestHooks.PumpBrowseBackoff(vm);
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
-            Assert.Equal(4, handler.Requests);
+            Assert.Equal(2, handler.Requests);
         }
         finally
         {
@@ -352,8 +354,8 @@ public class AvatarViewModelBrowseTests
             vm.NextGlobalPageCommand.Execute(null);
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
 
-            Assert.Equal(afterFirstPage + 2, handler.Requests);
-            Assert.Contains("avtr.icu failed", vm.CommunityStatusText);
+            Assert.Equal(afterFirstPage + 1, handler.Requests);
+            Assert.Contains("AviSeek failed", vm.CommunityStatusText);
             Assert.Contains("retrying in 30s", vm.CommunityStatusText);
 
             // Clicks inside the cooldown explain the wait instead of refetching.
@@ -362,7 +364,7 @@ public class AvatarViewModelBrowseTests
             vm.NextGlobalPageCommand.Execute(null);
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
 
-            Assert.Equal(afterFirstPage + 2, handler.Requests);
+            Assert.Equal(afterFirstPage + 1, handler.Requests);
             Assert.Contains("cooling down", vm.GlobalError);
             Assert.DoesNotContain("page 2", vm.CommunityStatusText);
 
@@ -373,7 +375,7 @@ public class AvatarViewModelBrowseTests
             vm.NextGlobalPageCommand.Execute(null);
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
 
-            Assert.Equal(afterFirstPage + 4, handler.Requests);
+            Assert.Equal(afterFirstPage + 2, handler.Requests);
             Assert.Contains("page 2", vm.CommunityStatusText);
             Assert.DoesNotContain("cooling down", vm.GlobalError);
         }
@@ -401,7 +403,7 @@ public class AvatarViewModelBrowseTests
             var afterPageOne = handler.Requests;
             vm.NextGlobalPageCommand.Execute(null);
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
-            Assert.Equal(afterPageOne + 2, handler.Requests);
+            Assert.Equal(afterPageOne + 1, handler.Requests);
             Assert.Contains("retrying in 30s", vm.CommunityStatusText);
 
             // The expiry tick must fetch page 2 itself, with no click.
@@ -411,7 +413,7 @@ public class AvatarViewModelBrowseTests
             TestHooks.PumpBrowseBackoff(vm);
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
 
-            Assert.Equal(afterPageOne + 4, handler.Requests);
+            Assert.Equal(afterPageOne + 2, handler.Requests);
             Assert.Contains("page 2", vm.CommunityStatusText);
             Assert.DoesNotContain("retrying", vm.CommunityStatusText);
             Assert.Equal(string.Empty, vm.GlobalError);
@@ -452,11 +454,11 @@ public class AvatarViewModelBrowseTests
             Assert.DoesNotContain("reloading page", vm.CommunityStatusText);
 
             pending.SetResult(Enumerable.Range(1, 50)
-                .Select(i => new Avatar { Id = $"avtr_retry-{i}", Name = $"retry-{i}", SourceName = "avtr.icu" })
+                .Select(i => new Avatar { Id = $"avtr_retry-{i}", Name = $"retry-{i}", SourceName = "AviSeek" })
                 .ToList());
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
 
-            Assert.Contains("avtr.icu 50", vm.CommunityStatusText);
+            Assert.Contains("AviSeek 50", vm.CommunityStatusText);
             Assert.DoesNotContain("retrying now", vm.CommunityStatusText);
         }
         finally
@@ -507,7 +509,7 @@ public class AvatarViewModelBrowseTests
             TestHooks.PumpBrowseBackoff(vm);
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
 
-            Assert.Equal(afterFailure + 2, handler.Requests);
+            Assert.Equal(afterFailure + 1, handler.Requests);
             Assert.Contains("page 2", vm.CommunityStatusText);
         }
         finally
@@ -546,7 +548,7 @@ public class AvatarViewModelBrowseTests
             vm.IsBrowseTabActive = true;
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
 
-            Assert.Equal(afterFailure + 2, handler.Requests);
+            Assert.Equal(afterFailure + 1, handler.Requests);
             Assert.Contains("retrying in 60s", vm.CommunityStatusText);
         }
         finally
@@ -589,7 +591,7 @@ public class AvatarViewModelBrowseTests
             vm.IsBrowseTabActive = true;
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
 
-            Assert.Equal(afterFailure + 2, handler.Requests);
+            Assert.Equal(afterFailure + 1, handler.Requests);
             Assert.Contains("retrying in 60s", vm.CommunityStatusText);
         }
         finally
@@ -629,7 +631,7 @@ public class AvatarViewModelBrowseTests
             Assert.DoesNotContain("retrying in", vm.CommunityStatusText);
 
             pending.SetResult(Enumerable.Range(1, 50)
-                .Select(i => new Avatar { Id = $"avtr_more-{i}", Name = $"more-{i}", SourceName = "avtr.icu" })
+                .Select(i => new Avatar { Id = $"avtr_more-{i}", Name = $"more-{i}", SourceName = "AviSeek" })
                 .ToList());
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
 
@@ -678,7 +680,7 @@ public class AvatarViewModelBrowseTests
             Assert.DoesNotContain("retrying now", vm.CommunityStatusText);
 
             pending.SetResult(Enumerable.Range(1, 50)
-                .Select(i => new Avatar { Id = $"avtr_third-{i}", Name = $"third-{i}", SourceName = "avtr.icu" })
+                .Select(i => new Avatar { Id = $"avtr_third-{i}", Name = $"third-{i}", SourceName = "AviSeek" })
                 .ToList());
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
 
@@ -755,7 +757,7 @@ public class AvatarViewModelBrowseTests
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
 
             Assert.Equal(50, vm.GlobalResults.Count);
-            Assert.Contains("avtr.icu 50", vm.CommunityStatusText);
+            Assert.Contains("AviSeek 50", vm.CommunityStatusText);
             Assert.DoesNotContain("page 2", vm.CommunityStatusText);
         }
         finally
@@ -777,22 +779,22 @@ public class AvatarViewModelBrowseTests
             var vm = new AvatarViewModel(new VrcApiClient());
             vm.BrowseCatalog();
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
-            Assert.Equal(2, handler.Requests);
+            Assert.Equal(1, handler.Requests);
 
             // An explicit refresh is the user asking: it ignores the cooldown.
             vm.RefreshBrowseCommand.Execute(null);
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
-            Assert.Equal(4, handler.Requests);
+            Assert.Equal(2, handler.Requests);
 
             handler.Html = false;
             vm.RefreshBrowseCommand.Execute(null);
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
-            Assert.Contains("avtr.icu 2", vm.CommunityStatusText);
+            Assert.Contains("AviSeek 2", vm.CommunityStatusText);
 
             // Recovery cleared the backoff, so a tab activation serves the cache.
             vm.BrowseCatalog();
-            Assert.Equal(6, handler.Requests);
-            Assert.Contains("avtr.icu 2", vm.CommunityStatusText);
+            Assert.Equal(3, handler.Requests);
+            Assert.Contains("AviSeek 2", vm.CommunityStatusText);
         }
         finally
         {
@@ -827,7 +829,7 @@ public class AvatarViewModelBrowseTests
             vm.BrowseCatalog();
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
 
-            Assert.Contains("avtr.icu 2", vm.CommunityStatusText);
+            Assert.Contains("AviSeek 2", vm.CommunityStatusText);
             Assert.Equal(string.Empty, vm.GlobalError);
         }
         finally
@@ -849,7 +851,7 @@ public class AvatarViewModelBrowseTests
             var vm = new AvatarViewModel(new VrcApiClient());
             vm.BrowseCatalog();
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
-            Assert.Contains("avtr.icu 50", vm.CommunityStatusText);
+            Assert.Contains("AviSeek 50", vm.CommunityStatusText);
 
             TestHooks.UseBrowseFetch(vm, (_, _) => throw new HttpRequestException("load more blew up"));
             vm.NextGlobalPageCommand.Execute(null);
@@ -857,7 +859,7 @@ public class AvatarViewModelBrowseTests
 
             Assert.Equal("Could not load more community avatars.", vm.GlobalError);
             // The failed page must not advance the browse page counter.
-            Assert.Contains("avtr.icu 50", vm.CommunityStatusText);
+            Assert.Contains("AviSeek 50", vm.CommunityStatusText);
             Assert.DoesNotContain("page 2", vm.CommunityStatusText);
 
             // The next attempt with a working index does advance and clears the
@@ -888,14 +890,14 @@ public class AvatarViewModelBrowseTests
             var vm = new AvatarViewModel(new VrcApiClient());
             vm.BrowseCatalog();
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
-            Assert.Contains("avtr.icu 50", vm.CommunityStatusText);
+            Assert.Contains("AviSeek 50", vm.CommunityStatusText);
 
             // Real fetch path (no seam): the index now answers with HTML.
             handler.Html = true;
             vm.NextGlobalPageCommand.Execute(null);
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
 
-            Assert.Contains("avtr.icu failed", vm.CommunityStatusText);
+            Assert.Contains("AviSeek failed", vm.CommunityStatusText);
             Assert.DoesNotContain("page 2", vm.CommunityStatusText);
             Assert.Equal("Could not load more community avatars.", vm.GlobalError);
         }
@@ -915,14 +917,14 @@ public class AvatarViewModelBrowseTests
             var vm = new AvatarViewModel(new VrcApiClient());
             vm.BrowseCatalog();
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
-            Assert.Contains("avtr.icu 50", vm.CommunityStatusText);
+            Assert.Contains("AviSeek 50", vm.CommunityStatusText);
 
             // Same 50 avatars again: nothing new, so no page advance and no "0".
             vm.NextGlobalPageCommand.Execute(null);
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
 
-            Assert.Contains("avtr.icu 50", vm.CommunityStatusText);
-            Assert.DoesNotContain("avtr.icu 0", vm.CommunityStatusText);
+            Assert.Contains("AviSeek 50", vm.CommunityStatusText);
+            Assert.DoesNotContain("AviSeek 0", vm.CommunityStatusText);
             Assert.DoesNotContain("page 2", vm.CommunityStatusText);
             Assert.Equal("No new public avatars on that page.", vm.GlobalError);
 
@@ -931,7 +933,7 @@ public class AvatarViewModelBrowseTests
             vm.NextGlobalPageCommand.Execute(null);
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
 
-            Assert.Contains("avtr.icu 50", vm.CommunityStatusText);
+            Assert.Contains("AviSeek 50", vm.CommunityStatusText);
             Assert.Contains("page 2", vm.CommunityStatusText);
         }
         finally
@@ -943,7 +945,7 @@ public class AvatarViewModelBrowseTests
     [Fact]
     public async Task LoadMore_PartialOverlap_CountsOnlyNewAvatarsAndAddsToTotal()
     {
-        // Mirrors the real avtr.icu page 2: 50 rows, 21 of them already visible.
+        // Mirrors the real AviSeek page 2: 50 rows, 21 of them already visible.
         var handler = new ToggleHandler { Html = false, Json = IdsJson(Ids(50, "bulk")) };
         TestHooks.UseCommunityHandler(handler);
         try
@@ -951,7 +953,7 @@ public class AvatarViewModelBrowseTests
             var vm = new AvatarViewModel(new VrcApiClient());
             vm.BrowseCatalog();
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
-            Assert.Contains("avtr.icu 50", vm.CommunityStatusText);
+            Assert.Contains("AviSeek 50", vm.CommunityStatusText);
             Assert.Equal(50, vm.GlobalResults.Count);
 
             handler.Json = IdsJson(Enumerable.Range(1, 50).Select(i => i <= 21 ? $"bulk-{i}" : $"more-{i}"));
@@ -959,7 +961,7 @@ public class AvatarViewModelBrowseTests
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
 
             // Only the 29 genuinely new avatars count, and the grid shows just them.
-            Assert.Contains("avtr.icu 29", vm.CommunityStatusText);
+            Assert.Contains("AviSeek 29", vm.CommunityStatusText);
             Assert.Contains("page 2", vm.CommunityStatusText);
             Assert.Equal(29, vm.GlobalResults.Count);
             Assert.Contains("Page 2", vm.GlobalSummaryText);
@@ -1004,7 +1006,7 @@ public class AvatarViewModelBrowseTests
             vm.NextGlobalPageCommand.Execute(null);
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
 
-            Assert.Contains("avtr.icu 29", vm.CommunityStatusText);
+            Assert.Contains("AviSeek 29", vm.CommunityStatusText);
             Assert.Contains("page 2", vm.CommunityStatusText);
             Assert.Equal(29, vm.GlobalResults.Count);
 
@@ -1013,7 +1015,7 @@ public class AvatarViewModelBrowseTests
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
 
             // Each page contributes only its new avatars, and the suffix keeps up.
-            Assert.Contains("avtr.icu 20", vm.CommunityStatusText);
+            Assert.Contains("AviSeek 20", vm.CommunityStatusText);
             Assert.Contains("page 3", vm.CommunityStatusText);
             Assert.Equal(20, vm.GlobalResults.Count);
             Assert.Contains("Page 3", vm.GlobalSummaryText);
@@ -1049,7 +1051,7 @@ public class AvatarViewModelBrowseTests
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
 
             Assert.True(vm.HasPreviousGlobal);
-            Assert.Contains("avtr.icu 20", vm.CommunityStatusText);
+            Assert.Contains("AviSeek 20", vm.CommunityStatusText);
             Assert.Contains("page 3", vm.CommunityStatusText);
             Assert.Equal(20, vm.GlobalResults.Count);
             var requestsAfterLoad = handler.Requests;
@@ -1057,7 +1059,7 @@ public class AvatarViewModelBrowseTests
 
             // Previous shows the already-loaded page 2 without fetching again.
             vm.PreviousGlobalPageCommand.Execute(null);
-            Assert.Contains("avtr.icu 29", vm.CommunityStatusText);
+            Assert.Contains("AviSeek 29", vm.CommunityStatusText);
             Assert.Contains("page 2", vm.CommunityStatusText);
             Assert.Equal(29, vm.GlobalResults.Count);
             Assert.Equal(requestsAfterLoad, handler.Requests);
@@ -1065,7 +1067,7 @@ public class AvatarViewModelBrowseTests
 
             // Back on page 1, Previous is no longer offered.
             vm.PreviousGlobalPageCommand.Execute(null);
-            Assert.Contains("avtr.icu 50", vm.CommunityStatusText);
+            Assert.Contains("AviSeek 50", vm.CommunityStatusText);
             Assert.DoesNotContain("page 2", vm.CommunityStatusText);
             Assert.Equal(50, vm.GlobalResults.Count);
             Assert.False(vm.HasPreviousGlobal);
@@ -1178,6 +1180,78 @@ public class AvatarViewModelBrowseTests
     }
 
     [Fact]
+    public async Task RepeatedNameLookupsAskTheIndexesOnceAndKeepTheirOwnProbe()
+    {
+        var handler = new ToggleHandler { Html = false };
+        TestHooks.UseCommunityHandler(handler);
+        try
+        {
+            var api = new VrcApiClient();
+
+            var firstProbe = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var first = await api.SearchAllCommunityAvatarsAsync(
+                "cat", limit: 50, providerLimit: 50, indexResults: firstProbe);
+            Assert.NotEmpty(first);
+            Assert.Equal(10, firstProbe.Count);
+            var requestsAfterFirst = handler.Requests;
+
+            // The same name for another row must not ask every index again: that
+            // flood is what avtr.icu answered 429 to, and the browse reported it.
+            var secondProbe = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var second = await api.SearchAllCommunityAvatarsAsync(
+                "cat", limit: 50, providerLimit: 50, indexResults: secondProbe);
+
+            Assert.Equal(requestsAfterFirst, handler.Requests);
+            Assert.Equal(first.Select(avatar => avatar.Id), second.Select(avatar => avatar.Id));
+            Assert.Equal(10, secondProbe.Count);
+
+            // A different selection is a different question and is asked for real.
+            var narrowedProbe = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var narrowed = await api.SearchAllCommunityAvatarsAsync(
+                "cat",
+                limit: 50,
+                providerLimit: 50,
+                indexResults: narrowedProbe,
+                providers: new[] { "avtrDB" });
+
+            Assert.True(handler.Requests > requestsAfterFirst);
+            Assert.Equal(new[] { "avtrDB" }, narrowedProbe.Keys);
+            Assert.All(narrowed, avatar => Assert.Equal("avtrDB", avatar.SourceName));
+        }
+        finally
+        {
+            TestHooks.UseCommunityHandler(null);
+        }
+    }
+
+    [Fact]
+    public async Task StreamingSearchesAlwaysAskTheIndexes()
+    {
+        // The Avatar Search page streams each source as it answers, so it must never
+        // be served from the memory a repeated name lookup uses.
+        var handler = new ToggleHandler { Html = false };
+        TestHooks.UseCommunityHandler(handler);
+        try
+        {
+            var api = new VrcApiClient();
+            for (var attempt = 0; attempt < 2; attempt++)
+            {
+                var partialRows = new List<Avatar>();
+                await api.SearchAllCommunityAvatarsAsync(
+                    "cat",
+                    onPartial: (_, partial) => partialRows.AddRange(partial));
+                Assert.NotEmpty(partialRows);
+            }
+
+            Assert.Equal(20, handler.Requests);
+        }
+        finally
+        {
+            TestHooks.UseCommunityHandler(null);
+        }
+    }
+
+    [Fact]
     public void ProviderFilter_DefaultsToAllAndSupportsSingleAndNone()
     {
         var vm = new AvatarViewModel(new VrcApiClient());
@@ -1228,7 +1302,7 @@ public class AvatarViewModelBrowseTests
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
 
             Assert.Equal(48, vm.GlobalResults.Count);
-            Assert.Contains("avtr.icu 48", vm.CommunityStatusText);
+            Assert.Contains("AviSeek 48", vm.CommunityStatusText);
 
             handler.Json = "[" + string.Join(",", page2) + "]";
             vm.NextGlobalPageCommand.Execute(null);
@@ -1236,7 +1310,7 @@ public class AvatarViewModelBrowseTests
 
             // 30 new rows arrived but only 28 are public, and the page is visible-only.
             Assert.Equal(28, vm.GlobalResults.Count);
-            Assert.Contains("avtr.icu 28", vm.CommunityStatusText);
+            Assert.Contains("AviSeek 28", vm.CommunityStatusText);
             Assert.Contains("page 2", vm.CommunityStatusText);
         }
         finally
@@ -1268,8 +1342,8 @@ public class AvatarViewModelBrowseTests
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
 
             Assert.Equal(2, vm.GlobalResults.Count);
-            Assert.Contains("avtr.icu 2", vm.CommunityStatusText);
-            Assert.DoesNotContain("avtr.icu 3", vm.CommunityStatusText);
+            Assert.Contains("AviSeek 2", vm.CommunityStatusText);
+            Assert.DoesNotContain("AviSeek 3", vm.CommunityStatusText);
         }
         finally
         {
@@ -1289,7 +1363,7 @@ public class AvatarViewModelBrowseTests
             vm.BrowseCatalog();
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
             var browseStatus = vm.CommunityStatusText;
-            Assert.Contains("avtr.icu 2", browseStatus);
+            Assert.Contains("AviSeek 2", browseStatus);
 
             // A search query owns the tab: a background browse refresh must not
             // rewrite the visible status, even when the index is failing.
@@ -1303,7 +1377,7 @@ public class AvatarViewModelBrowseTests
             vm.GlobalSearchTerm = string.Empty;
             vm.RefreshBrowseCommand.Execute(null);
             await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
-            Assert.Contains("avtr.icu failed", vm.CommunityStatusText);
+            Assert.Contains("AviSeek failed", vm.CommunityStatusText);
         }
         finally
         {

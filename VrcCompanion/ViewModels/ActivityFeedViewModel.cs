@@ -44,6 +44,11 @@ public sealed class ActivityFeedViewModel : ViewModelBase
     private bool _suppressFilterChanged;
     private string? _errorMessage;
     private int _checkedFriendCount;
+    private int _avatarRowResolutionsStarted;
+    // The cache in VrcApiClient can hide a repeated read, so the test that pins "a settled
+    // row is not looked up again" counts resolutions that actually started instead.
+    internal int AvatarRowResolutionsStarted
+        => System.Threading.Volatile.Read(ref _avatarRowResolutionsStarted);
     private readonly HashSet<string> _profileAvatarLookups = new(StringComparer.Ordinal);
     private readonly HashSet<string> _loggedAvatarLookups = new(StringComparer.Ordinal);
     // One lookup per visible avatar row per session: a refused record must not be asked again
@@ -54,6 +59,12 @@ public sealed class ActivityFeedViewModel : ViewModelBase
     // long timeline from asking the same question on every refresh.
     private readonly Dictionary<string, string?> _resolvedAvatarNames = new(StringComparer.Ordinal);
     private readonly HashSet<string> _unresolvedAvatarImages = new(StringComparer.Ordinal);
+    // Rows whose avatar this feed cannot identify from what the log saved and what the
+    // indexes hold. A refresh re-queues the newest rows, so without this the same ids were
+    // read from VRChat and every index again on each pass - which is what buried avtr.icu
+    // in 429s. A late creator changes the key, so that row gets its one new attempt.
+    private readonly HashSet<string> _settledAvatarRows = new(StringComparer.Ordinal);
+    private const int MaxSettledAvatarRows = 4_000;
     private const int MaxAvatarNameLookupsPerPass = 24;
     private const int MaxAvatarPictureLookupsPerPass = 24;
     private const int MaxUnresolvedAvatarImages = 4_000;
@@ -347,6 +358,7 @@ public sealed class ActivityFeedViewModel : ViewModelBase
         _avatarRowLookups.Clear();
         _resolvedAvatarNames.Clear();
         _unresolvedAvatarImages.Clear();
+        _settledAvatarRows.Clear();
         _previousFriends = null;
         _previousSelfUser = null;
         _bioBaselines = _accountId is null
@@ -425,6 +437,7 @@ public sealed class ActivityFeedViewModel : ViewModelBase
         _avatarRowLookups.Clear();
         _resolvedAvatarNames.Clear();
         _unresolvedAvatarImages.Clear();
+        _settledAvatarRows.Clear();
         _bioBaselines = new Dictionary<string, BioBaseline>(StringComparer.Ordinal);
         _allEntries = new List<ActivityEntry>();
         _previousFriends = null;
@@ -1179,6 +1192,7 @@ public sealed class ActivityFeedViewModel : ViewModelBase
     {
         if (_accountId is null ||
             (string.IsNullOrWhiteSpace(avatarName) && !entry.HasAvatar) ||
+            IsAvatarRowSettled(entry) ||
             !_loggedAvatarLookups.Add(entry.Id))
         {
             return;
@@ -1192,6 +1206,8 @@ public sealed class ActivityFeedViewModel : ViewModelBase
         string avatarName,
         string? avatarAuthor)
     {
+        var retryable = false;
+        System.Threading.Interlocked.Increment(ref _avatarRowResolutionsStarted);
         try
         {
             Avatar? direct = null;
@@ -1401,11 +1417,41 @@ public sealed class ActivityFeedViewModel : ViewModelBase
         }
         catch (Exception ex)
         {
+            // A request that failed is not an answer: the row keeps its turn.
+            retryable = true;
             Debug.WriteLine($"log avatar resolution {avatarName}: {ex.Message}");
         }
         finally
         {
+            if (!retryable)
+            {
+                SettleAvatarRow(entry);
+            }
+
             _loggedAvatarLookups.Remove(entry.Id);
+        }
+    }
+
+    /// <summary>
+    /// One row's question: the id and name it saved, plus the creator the log gave it.
+    /// A creator that arrives later is a new question, which ApplyLoggedAvatarAuthor asks.
+    /// </summary>
+    private static string AvatarRowKey(ActivityEntry entry)
+        => $"{entry.Id}|{entry.AvatarId}|{entry.EffectiveAvatarName}|{entry.AvatarAuthor}";
+
+    private bool IsAvatarRowSettled(ActivityEntry entry)
+        => _settledAvatarRows.Contains(AvatarRowKey(entry));
+
+    /// <summary>
+    /// Stops re-asking for a row that already produced an answer, including "no index
+    /// knows this avatar". Nothing is settled when the attempt threw, so an outage still
+    /// gets retried. Cleared by an account switch and by Reset.
+    /// </summary>
+    private void SettleAvatarRow(ActivityEntry entry)
+    {
+        if (_settledAvatarRows.Count < MaxSettledAvatarRows)
+        {
+            _settledAvatarRows.Add(AvatarRowKey(entry));
         }
     }
 
@@ -2375,6 +2421,16 @@ public sealed class ActivityFeedViewModel : ViewModelBase
 
         _avatarHydration = HydrateAvatarNamesSafelyAsync(_allEntries);
     }
+
+    /// <summary>Test seam: one hydration pass over the loaded rows, awaited.</summary>
+    internal Task HydrateAvatarNamesForTestsAsync()
+    {
+        _avatarHydration = HydrateAvatarNamesSafelyAsync(_allEntries);
+        return _avatarHydration;
+    }
+
+    /// <summary>Test seam: whether this row already produced an answer and is left alone.</summary>
+    internal bool IsAvatarRowSettledForTests(ActivityEntry entry) => IsAvatarRowSettled(entry);
 
     private async Task HydrateAvatarNamesSafelyAsync(IReadOnlyList<ActivityEntry> entries)
     {

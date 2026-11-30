@@ -1870,6 +1870,136 @@ public class ActivityFeedSnapshotTests
     /// Answers the avatar read for avtr_misu with the record of the avatar actually called
     /// "Misu", which is what confirms a logged switch's picture.
     /// </summary>
+    [Fact]
+    public async Task ARowThatCanNeverBeIdentifiedIsNotReadAgainOnTheNextPass()
+    {
+        var directory = Path.Combine(
+            Path.GetTempPath(),
+            "VrcCompanionTests",
+            Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var store = new ActivityStore(Path.Combine(directory, "activity.json"));
+            // The shape the request log was full of: a saved id whose record belongs to a
+            // different avatar, and a name no index lists. Every refresh re-read the record
+            // and asked every index again for this exact row.
+            store.Save(
+                "acct_stuck",
+                new[]
+                {
+                    new ActivityEntry
+                    {
+                        Id = "avatar-usr_stuck-a",
+                        Type = ActivityType.AvatarChanged,
+                        UserId = "usr_stuck",
+                        DisplayName = "Stuck",
+                        AvatarId = "avtr_stale",
+                        AvatarName = "Neko",
+                        Details = "changed avatar",
+                        Timestamp = DateTimeOffset.UtcNow
+                    }
+                });
+
+            var records = new StaleAvatarRecordHandler();
+            var indexes = new EmptyIndexHandler();
+            TestHooks.UseCommunityHandler(indexes);
+            try
+            {
+                using var api = new VrcApiClient(null, records);
+                var feed = new ActivityFeedViewModel(
+                    api,
+                    store,
+                    new FriendAvatarStore(Path.Combine(directory, "avatars.json")));
+
+                feed.SetAccount("acct_stuck");
+                var entry = Assert.Single(feed.Entries);
+
+                await feed.HydrateAvatarNamesForTestsAsync();
+                Settle.Until(() => feed.IsAvatarRowSettledForTests(entry));
+                var recordReads = records.Requests;
+                var indexReads = indexes.Requests;
+                Assert.True(recordReads >= 1);
+                Assert.True(indexReads >= 1);
+                Assert.Equal(string.Empty, entry.AvatarUrl);
+                var resolutions = feed.AvatarRowResolutionsStarted;
+                Assert.Equal(1, resolutions);
+
+                // The next refresh publishes the same row again. It already answered, so it
+                // must not read VRChat's record or ask a single index a second time.
+                await feed.HydrateAvatarNamesForTestsAsync();
+                await Task.Delay(200);
+
+                // Not even a resolution starts: the cached record or the remembered index
+                // answer could hide the traffic, so the attempt itself is what is counted.
+                Assert.Equal(resolutions, feed.AvatarRowResolutionsStarted);
+                Assert.Equal(recordReads, records.Requests);
+                Assert.Equal(indexReads, indexes.Requests);
+            }
+            finally
+            {
+                TestHooks.UseCommunityHandler(null);
+            }
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    /// <summary>Answers every avatar record with somebody else's avatar, and every search empty.</summary>
+    private sealed class StaleAvatarRecordHandler : System.Net.Http.HttpMessageHandler
+    {
+        private int _requests;
+
+        public int Requests => System.Threading.Volatile.Read(ref _requests);
+
+        protected override System.Threading.Tasks.Task<System.Net.Http.HttpResponseMessage> SendAsync(
+            System.Net.Http.HttpRequestMessage request,
+            System.Threading.CancellationToken cancellationToken)
+        {
+            System.Threading.Interlocked.Increment(ref _requests);
+            var body = string.IsNullOrEmpty(request.RequestUri?.Query)
+                ? """
+                  {
+                    "id": "avtr_stale",
+                    "name": "Somebody Else",
+                    "authorName": "Other",
+                    "releaseStatus": "public"
+                  }
+                  """
+                : "[]";
+            return System.Threading.Tasks.Task.FromResult(
+                new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new System.Net.Http.StringContent(body, System.Text.Encoding.UTF8, "application/json")
+                });
+        }
+    }
+
+    /// <summary>Every community index answers with no rows.</summary>
+    private sealed class EmptyIndexHandler : System.Net.Http.HttpMessageHandler
+    {
+        private int _requests;
+
+        public int Requests => System.Threading.Volatile.Read(ref _requests);
+
+        protected override System.Threading.Tasks.Task<System.Net.Http.HttpResponseMessage> SendAsync(
+            System.Net.Http.HttpRequestMessage request,
+            System.Threading.CancellationToken cancellationToken)
+        {
+            System.Threading.Interlocked.Increment(ref _requests);
+            var body = request.RequestUri?.Host.Contains("vrcnext", StringComparison.OrdinalIgnoreCase) == true
+                ? "{\"results\":[]}"
+                : "[]";
+            return System.Threading.Tasks.Task.FromResult(
+                new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new System.Net.Http.StringContent(body, System.Text.Encoding.UTF8, "application/json")
+                });
+        }
+    }
+
     private sealed class MisuRecordHandler : System.Net.Http.HttpMessageHandler
     {
         protected override System.Threading.Tasks.Task<System.Net.Http.HttpResponseMessage> SendAsync(

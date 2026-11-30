@@ -1393,7 +1393,6 @@ public sealed class AvatarViewModel : ViewModelBase
         _browsePage = 1;
         _communityCache.Clear();
         _communityOffset = 0;
-        _browseVrcndbPage = 1;
         _communityPageFull = false;
         // Refreshing the browse cache must not wipe an active search.
         _ = BrowseCommunityAsync(publish: string.IsNullOrWhiteSpace(GlobalSearchTerm));
@@ -3476,7 +3475,7 @@ public sealed class AvatarViewModel : ViewModelBase
     /// <summary>
     /// Fills the tab with real public avatars on open. VRChat's own endpoint only
     /// returns your library/marketplace results for an ordinary account, so the
-    /// community index (avtr.icu) is the browse source.
+    /// community index (AviSeek's recent catalogue) is the browse source.
     /// </summary>
     // Cached community browse pages, so tab switches and paging never refetch
     // what is already on screen.
@@ -3484,7 +3483,9 @@ public sealed class AvatarViewModel : ViewModelBase
     private bool _communityLoaded;
     private bool _communityPageFull;
     private int _communityOffset;
-    private int _browseVrcndbPage = 1;
+
+    /// <summary>Rows per browse page; AviSeek's catalogue feed is asked for this many.</summary>
+    private const int BrowsePageSize = 50;
     // A failing browse index is not retried on every tab activation: each failure
     // doubles the wait (30 s, then 60 s, up to 5 min) until a fetch succeeds.
     private int _browseFailureStreak;
@@ -3592,46 +3593,26 @@ public sealed class AvatarViewModel : ViewModelBase
         try
         {
             var probe = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            var vrcndbProbe = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             List<Avatar> page;
-            var avtrRows = 0;
-            var vrcndbRows = 0;
             if (BrowseFetch is { } fetchForTests)
             {
                 page = await fetchForTests(0, CancellationToken.None);
                 foreach (var avatar in page)
                 {
-                    avatar.SourceName ??= "avtr.icu";
+                    avatar.SourceName ??= "AviSeek";
                 }
-
-                avtrRows = page.Count;
             }
             else
             {
-                // Both browse indexes share one deadline: a dead index must not
-                // hold the latest-avatar page for its full HTTP timeout.
+                // One live index, one deadline: a dead source must not hold the
+                // latest-avatar page for its full HTTP timeout.
                 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                var token = deadline.Token;
-                var avtrTask = _api.GetCommunityLatestAsync(
-                    50, 0, probe, token, SelectedProviderNames);
-                var vrcndbTask = _api.GetVrcndbLatestAsync(
-                    40, 1, vrcndbProbe, token, SelectedProviderNames);
-                await Task.WhenAll(avtrTask, vrcndbTask);
-
-                var avtr = await avtrTask;
-                var vrcndb = await vrcndbTask;
-                avtrRows = avtr.Count;
-                vrcndbRows = vrcndb.Count;
-                page = VrcApiClient.MergeCommunityResults(new[]
-                {
-                    ("avtr.icu", (IReadOnlyList<Avatar>)avtr),
-                    ("VRCNDb", (IReadOnlyList<Avatar>)vrcndb)
-                });
+                page = await _api.GetAviSeekRecentAsync(
+                    BrowsePageSize, 0, probe, deadline.Token, SelectedProviderNames);
             }
 
-            var avtrOk = !probe.TryGetValue("avtr.icu", out var avtrOutcome) || avtrOutcome >= 0;
-            var vrcndbOk = !vrcndbProbe.TryGetValue("VRCNDb", out var vrcndbOutcome) || vrcndbOutcome >= 0;
-            var fetched = avtrOk || vrcndbOk;
+            var avtrOk = !probe.TryGetValue("AviSeek", out var avtrOutcome) || avtrOutcome >= 0;
+            var fetched = avtrOk;
             if (fetched)
             {
                 ClearBrowseBackoff();
@@ -3643,9 +3624,8 @@ public sealed class AvatarViewModel : ViewModelBase
 
             _communityCache.Clear();
             _communityCache.AddRange(page);
-            _communityOffset = avtrRows;
-            _browseVrcndbPage = 2;
-            _communityPageFull = avtrRows >= 50 || vrcndbRows >= 40;
+            _communityOffset = page.Count;
+            _communityPageFull = page.Count >= BrowsePageSize;
             // A failed fetch must not count as "loaded": the next tab switch or
             // refresh then retries, and a success clears the failure line.
             _communityLoaded = fetched;
@@ -3664,12 +3644,7 @@ public sealed class AvatarViewModel : ViewModelBase
                 SetBrowseStatusCounts(1);
                 if (!avtrOk)
                 {
-                    _failedIndexes.Add("avtr.icu");
-                }
-
-                if (!vrcndbOk)
-                {
-                    _failedIndexes.Add("VRCNDb");
+                    _failedIndexes.Add("AviSeek");
                 }
 
                 OnPropertyChanged(nameof(CommunityStatusText));
@@ -3717,45 +3692,24 @@ public sealed class AvatarViewModel : ViewModelBase
         try
         {
             var probe = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            var vrcndbProbe = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             List<Avatar> page;
-            var avtrRows = 0;
-            var vrcndbRows = 0;
-            var testFetch = BrowseFetch is not null;
             if (BrowseFetch is { } fetchForTests)
             {
                 page = await fetchForTests(_communityOffset, CancellationToken.None);
                 foreach (var avatar in page)
                 {
-                    avatar.SourceName ??= "avtr.icu";
+                    avatar.SourceName ??= "AviSeek";
                 }
-
-                avtrRows = page.Count;
             }
             else
             {
                 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                var token = deadline.Token;
-                var avtrTask = _api.GetCommunityLatestAsync(
-                    50, _communityOffset, probe, token, SelectedProviderNames);
-                var vrcndbTask = _api.GetVrcndbLatestAsync(
-                    40, _browseVrcndbPage, vrcndbProbe, token, SelectedProviderNames);
-                await Task.WhenAll(avtrTask, vrcndbTask);
-
-                var avtr = await avtrTask;
-                var vrcndb = await vrcndbTask;
-                avtrRows = avtr.Count;
-                vrcndbRows = vrcndb.Count;
-                page = VrcApiClient.MergeCommunityResults(new[]
-                {
-                    ("avtr.icu", (IReadOnlyList<Avatar>)avtr),
-                    ("VRCNDb", (IReadOnlyList<Avatar>)vrcndb)
-                });
+                page = await _api.GetAviSeekRecentAsync(
+                    BrowsePageSize, _communityOffset, probe, deadline.Token, SelectedProviderNames);
             }
 
-            var avtrOk = !probe.TryGetValue("avtr.icu", out var avtrOutcome) || avtrOutcome >= 0;
-            var vrcndbOk = !vrcndbProbe.TryGetValue("VRCNDb", out var vrcndbOutcome) || vrcndbOutcome >= 0;
-            var failed = !avtrOk && !vrcndbOk;
+            var avtrOk = !probe.TryGetValue("AviSeek", out var avtrOutcome) || avtrOutcome >= 0;
+            var failed = !avtrOk;
             if (failed)
             {
                 RecordBrowseFailure(loadMore: true);
@@ -3771,21 +3725,16 @@ public sealed class AvatarViewModel : ViewModelBase
             {
                 _indexCounts.Clear();
                 _failedIndexes.Clear();
-                _failedIndexes.Add("avtr.icu");
-                _failedIndexes.Add("VRCNDb");
+                _failedIndexes.Add("AviSeek");
                 GlobalError = "Could not load more community avatars.";
                 OnPropertyChanged(nameof(CommunityStatusText));
                 return;
             }
 
-            _communityOffset += avtrRows;
-            if (!testFetch)
-            {
-                _browseVrcndbPage++;
-            }
+            _communityOffset += page.Count;
 
             _failedIndexes.Clear();
-            _communityPageFull = avtrRows >= 50 || vrcndbRows >= 40;
+            _communityPageFull = page.Count >= BrowsePageSize;
             var added = 0;
             foreach (var avatar in page)
             {
@@ -3848,7 +3797,7 @@ public sealed class AvatarViewModel : ViewModelBase
     /// retryable so its "failed" status cannot outlive the outage.
     /// </summary>
     internal static bool BrowseFetchSucceeded(IReadOnlyDictionary<string, int> probe)
-        => !probe.TryGetValue("avtr.icu", out var outcome) || outcome >= 0;
+        => !probe.TryGetValue("AviSeek", out var outcome) || outcome >= 0;
 
     /// <summary>
     /// Rows the grid shows for one loaded browse page: the cache slice is counted
