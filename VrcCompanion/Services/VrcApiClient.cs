@@ -3862,7 +3862,12 @@ public sealed class VrcApiClient : IDisposable
         // What the bundle was built with, resolved before the record exists: VRChat fills a
         // record created without it with its own old default ("Unity version 2018.1.1a1 too
         // old", 418) and then refuses the bundle that record is for.
-        var primaryBundleUnity = VrcFileUpload.UnityVersionFor(bundlePath, unityVersion);
+        // A rebuilt bundle is a 2022.3.22f1 / SDK 3.10.6 build, so the record has to claim that
+        // build; sending the old recorded version with a rebuilt file is the same mismatch that
+        // made VRChat's scan fail in the first place.
+        var primaryBundleUnity = UbzigHotSwap.IsAvailable
+            ? UbzigHotSwap.TargetUnityVersion
+            : VrcFileUpload.UnityVersionFor(bundlePath, unityVersion);
 
         // The record is created before the bundle is uploaded, because the bundle has to
         // carry the id of the avatar it becomes: VRChat's security check compares the id
@@ -3896,6 +3901,7 @@ public sealed class VrcApiClient : IDisposable
                 avatarId,
                 primaryIsPc ? VrcFileUpload.PcPlatform : VrcFileUpload.AndroidPlatform,
                 primaryIsPc ? VrcFileUpload.MaxPcBundleBytes : VrcFileUpload.MaxAndroidBundleBytes,
+                name,
                 progress,
                 temporaryBundles,
                 cancellationToken).ConfigureAwait(false);
@@ -3924,6 +3930,7 @@ public sealed class VrcApiClient : IDisposable
                         avatarId,
                         VrcFileUpload.AndroidPlatform,
                         VrcFileUpload.MaxAndroidBundleBytes,
+                        name,
                         progress,
                         temporaryBundles,
                         cancellationToken).ConfigureAwait(false);
@@ -3931,7 +3938,9 @@ public sealed class VrcApiClient : IDisposable
                         questPath,
                         name,
                         VrcFileUpload.AndroidPlatform,
-                        androidUnityVersion,
+                        UbzigHotSwap.IsAvailable
+                            ? UbzigHotSwap.TargetUnityVersion
+                            : VrcFileUpload.UnityVersionFor(androidBundlePath, androidUnityVersion),
                         VrcFileUpload.MaxAndroidBundleBytes,
                         progress,
                         cancellationToken).ConfigureAwait(false));
@@ -4062,10 +4071,44 @@ public sealed class VrcApiClient : IDisposable
         string avatarId,
         string platform,
         long maxBytes,
+        string? avatarName,
         IProgress<string>? progress,
         List<string> temporary,
         CancellationToken cancellationToken)
     {
+        // VRChat's security check refuses a bundle whose serialized files are an old Unity build,
+        // whatever the record claims, so a restore rebuilds the file first when UBZig is present.
+        // Swapping the avtr_… strings alone (below) keeps 2019.4.31f1 files and comes back as
+        // "The security checks on this avatar have failed".
+        var rebuilt = await UbzigHotSwap.TryRebuildAsync(
+            bundlePath,
+            avatarId,
+            avatarName ?? string.Empty,
+            progress,
+            temporary,
+            cancellationToken).ConfigureAwait(false);
+        if (rebuilt is not null)
+        {
+            var tooLargeRebuild = VrcFileUpload.RewrittenBundleTooLargeMessage(
+                new FileInfo(bundlePath).Length, new FileInfo(rebuilt).Length, maxBytes, platform);
+            if (tooLargeRebuild is not null)
+            {
+                try
+                {
+                    File.Delete(rebuilt);
+                    temporary.Remove(rebuilt);
+                }
+                catch (IOException)
+                {
+                    // The temp folder is cleaned by the caller's finally as well.
+                }
+
+                throw new InvalidOperationException(tooLargeRebuild);
+            }
+
+            return rebuilt;
+        }
+
         var oldId = AvatarBundlePatcher.ReadAvatarId(bundlePath);
         if (!AvatarBundlePatcher.IsAvatarId(avatarId) ||
             !AvatarBundlePatcher.IsAvatarId(oldId) ||

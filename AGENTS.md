@@ -12,7 +12,7 @@ newer SDK may be the local default: to check SDK 8 compatibility, write a `globa
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.202**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.203**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -128,6 +128,36 @@ file inline and never freed it.
 
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
+
+### What 1.0.203 changed
+
+- **A restored bundle is rebuilt by UBZig, because renaming the avatar inside it is not enough.**
+  VRChat answered 200 for a created avatar whose bundle we had id-patched, then showed "The security
+  checks on this avatar have failed": the check reads the file's build, not just the id. This was
+  confirmed by reading the reference uploader (`D:\stuff for reuploader\VRC Avatar Uploader 1.4.0`,
+  a .NET single-file bundle with `ubzig.exe` embedded): its `UbzigService.RunUbzigHotSwapAsync` runs
+  `ubzig --shader-handle-protocol <C|P|U> hot-swap <bundle> <avatarId> 2022.3.22f1 3.10.6 <out>
+  [name]`, and both its create and update payloads send `unityVersion 2022.3.22f1`,
+  `assetVersion 1`, `platform standalonewindows`. `Services/UbzigHotSwap.cs` does the same for the PC
+  **and** Quest bundles (the reference is PC-only) and is called from `PrepareBundleAsync` before the
+  old id-only `AvatarBundlePatcher` path, which stays as the no-ubzig fallback. **Do not delete the
+  rebuild because "the id is already swapped":** an id-patched old-SDK file is exactly what VRChat
+  refuses.
+- **The create payload claims the rebuilt build.** `UploadAvatarBundleAsync` sends
+  `UbzigHotSwap.TargetUnityVersion` when a rebuild will happen, and the Quest package sends it too;
+  otherwise `UnityVersionFor` still reads the file's header.
+- **The bundle goes to ubzig through an ASCII temp copy** (`in-<guid>.vrca`). Saved bundles are named
+  `55-_uwu (PC) - ЯichψTru.vrca` and ubzig's preflight answers `UBZ-1201` for a path it cannot decode;
+  the reference copies every bundle for the same reason.
+- **Settings → `UbzigPath`; the restore window has a "Bundle rebuild" card** with `ChooseUbzigCommand`
+  (copies the picked exe into `%LOCALAPPDATA%\VrcCompanion\tools` so it keeps working) and states in
+  red that without it VRChat will refuse the copy. `UbzigHotSwap.ConfiguredPath` is set from settings
+  in the `MainViewModel` constructor.
+- **Measured** on the reader's `55-_uwu (PC)`: 60,539,507 B → 60,532,096 B rebuilt, id inside verified;
+  the old LZ4 re-store produced 92,875,342 B from the same file. A live rebuild test exists as
+  `UbzigHotSwapTests.AnOptionalLiveRebuildNamesTheNewAvatar`, gated on `KAWAIIVRC_UBZIG_TEST_EXE` and
+  `KAWAIIVRC_UBZIG_TEST_BUNDLE` (it skips without them, since ubzig is not in the repo).
+- **Tests: 1364.**
 
 ### What 1.0.202 changed
 

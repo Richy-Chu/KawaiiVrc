@@ -87,6 +87,13 @@ public sealed class CompanionSettings
     [JsonPropertyName("profileBackdropImagePath")]
     public string? ProfileBackdropImagePath { get; set; }
 
+    /// <summary>
+    /// The ubzig.exe that rebuilds a restored bundle for a current Unity/VRCSDK. Without it a
+    /// restore can only swap the avatar id, and VRChat refuses that copy's security check.
+    /// </summary>
+    [JsonPropertyName("ubzigPath")]
+    public string? UbzigPath { get; set; }
+
     [JsonPropertyName("oscHost")]
     public string OscHost { get; set; } = "127.0.0.1";
 

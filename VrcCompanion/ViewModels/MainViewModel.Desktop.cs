@@ -195,6 +195,7 @@ public sealed partial class MainViewModel
         LoadReuploadTargetsCommand = Track(new AsyncRelayCommand(LoadReuploadTargetsAsync, () => !IsReuploadUploading));
         ApplyAvatarUploadCommand = Track(new AsyncRelayCommand(RestoreAvatarAsync, () => CanApplyAvatarUpload));
         ChooseReuploadBundleCommand = Track(new RelayCommand(ChooseReuploadBundle));
+        ChooseUbzigCommand = Track(new RelayCommand(ChooseUbzig));
         UploadBundleAsAvatarCommand = Track(new AsyncRelayCommand(UploadBundleAsAvatarAsync, () => CanUploadBundle));
         SwitchReuploadAccountCommand = Track(new AsyncRelayCommand(
             SwitchReuploadAccountAsync, () => ShowReuploadSignIn && !IsReuploadSwitching));
@@ -3731,6 +3732,79 @@ public sealed partial class MainViewModel
     public AsyncRelayCommand LoadReuploadTargetsCommand { get; private set; } = null!;
     public AsyncRelayCommand ApplyAvatarUploadCommand { get; private set; } = null!;
     public RelayCommand ChooseReuploadBundleCommand { get; private set; } = null!;
+
+    /// <summary>Picks the ubzig.exe that rebuilds a restored bundle for a current VRChat SDK.</summary>
+    public RelayCommand ChooseUbzigCommand { get; private set; } = null!;
+
+    /// <summary>
+    /// What a restore does to the bundle it uploads. VRChat's security check refuses a bundle
+    /// built for an old Unity revision, so the file itself has to be rebuilt; only UBZig does
+    /// that, and without it this app can only rename the avatar the bundle points at.
+    /// </summary>
+    public string UbzigStatusText => UbzigHotSwap.IsAvailable
+        ? $"A restored bundle is rebuilt for Unity {UbzigHotSwap.TargetUnityVersion} and VRCSDK " +
+          $"{UbzigHotSwap.TargetSdkVersion}, which is what VRChat's security check reads."
+        : "No ubzig.exe found. Bundles are only renamed to the new avatar's id, and VRChat usually " +
+          "refuses those copies with \"security checks failed\". Pick ubzig.exe from the VRC Avatar " +
+          "Uploader folder to rebuild them properly.";
+
+    public bool HasUbzig => UbzigHotSwap.IsAvailable;
+
+    public string UbzigPathText => UbzigHotSwap.FoundPath ?? string.Empty;
+
+    private void RefreshUbzigStatus()
+    {
+        OnPropertyChanged(nameof(UbzigStatusText));
+        OnPropertyChanged(nameof(HasUbzig));
+        OnPropertyChanged(nameof(UbzigPathText));
+    }
+
+    private void ChooseUbzig()
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "Choose ubzig.exe",
+            Filter = "UBZig (ubzig.exe)|ubzig.exe|Programs (*.exe)|*.exe|All files (*.*)|*.*",
+            CheckFileExists = true
+        };
+
+        var found = UbzigHotSwap.FoundPath;
+        if (!string.IsNullOrWhiteSpace(found) &&
+            Path.GetDirectoryName(found) is { Length: > 0 } folder &&
+            Directory.Exists(folder))
+        {
+            dialog.InitialDirectory = folder;
+        }
+
+        if (dialog.ShowDialog() != true)
+        {
+            return;
+        }
+
+        // Keep a copy of the picked tool in this app's own folder, so moving or deleting the
+        // folder it came from does not silently turn the rebuild off again.
+        var chosen = dialog.FileName;
+        var tools = UserDataPaths.Combine("tools");
+        try
+        {
+            Directory.CreateDirectory(tools);
+            var target = Path.Combine(tools, UbzigHotSwap.ExecutableName);
+            File.Copy(chosen, target, overwrite: true);
+            chosen = target;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // The picked file itself still works; it just depends on where it lives.
+        }
+
+        _settings.UbzigPath = chosen;
+        _settingsStore.Save();
+        UbzigHotSwap.ConfiguredPath = chosen;
+        RefreshUbzigStatus();
+        ReuploadBundleStatus = UbzigHotSwap.IsAvailable
+            ? $"ubzig.exe ready at {chosen}. Bundles are now rebuilt for {UbzigHotSwap.TargetUnityVersion}."
+            : $"That file could not be used ({chosen}).";
+    }
     public RelayCommand ChooseReuploadCustomPictureCommand { get; private set; } = null!;
     public AsyncRelayCommand UploadBundleAsAvatarCommand { get; private set; } = null!;
     public RelayCommand CancelBundleUploadCommand { get; private set; } = null!;

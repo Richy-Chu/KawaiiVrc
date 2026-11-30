@@ -378,6 +378,10 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
         _settingsStore = SettingsStore.Shared;
         _settings = _settingsStore.Settings;
         AppPerformance.Apply(_settings);
+
+        // A restore can only pass VRChat's security check by rebuilding the bundle, and that is
+        // UBZig's job: point the service at the copy this app was told about.
+        UbzigHotSwap.ConfiguredPath = _settings.UbzigPath;
         AppPerformance.Changed += () =>
         {
             OnPropertyChanged(nameof(LiteMode));
