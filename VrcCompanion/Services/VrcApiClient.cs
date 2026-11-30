@@ -3851,68 +3851,222 @@ public sealed class VrcApiClient : IDisposable
 
         // An avatar can be Quest-only; then its single bundle is the android one.
         var primaryIsPc = VrcFileUpload.IsPcPlatform(primaryPlatform);
-        var packages = new List<AvatarBundlePackage>
-        {
-            await UploadBundleFileAsync(
-                bundlePath,
-                name,
-                primaryIsPc ? VrcFileUpload.PcPlatform : VrcFileUpload.AndroidPlatform,
-                unityVersion,
-                primaryIsPc ? VrcFileUpload.MaxPcBundleBytes : VrcFileUpload.MaxAndroidBundleBytes,
-                progress,
-                cancellationToken).ConfigureAwait(false)
-        };
 
-        // An avatar that exists on Quest as well is one avatar record with two bundles;
-        // uploading them together is what puts it on both platforms at once.
-        if (!string.IsNullOrWhiteSpace(androidBundlePath) && File.Exists(androidBundlePath))
-        {
-            var quest = new FileInfo(androidBundlePath);
-            if (quest.Length > 0)
-            {
-                packages.Add(await UploadBundleFileAsync(
-                    androidBundlePath,
-                    name,
-                    VrcFileUpload.AndroidPlatform,
-                    androidUnityVersion,
-                    VrcFileUpload.MaxAndroidBundleBytes,
-                    progress,
-                    cancellationToken).ConfigureAwait(false));
-            }
-        }
-
+        // The record is created before the bundle is uploaded, because the bundle has to
+        // carry the id of the avatar it becomes: VRChat's security check compares the id
+        // baked into the file with the record it is uploaded to, and a copy of an old
+        // avatar still names the old one. The reference uploader works in the same order -
+        // create the record, rewrite the bundle with that id, upload, then fill it in - and
+        // a record left behind by a failed upload is deleted again below.
+        // The picture is uploaded first: creating a record needs an image URL, and the
+        // bundle cannot be uploaded before the record exists.
         progress?.Report("Uploading the picture…");
         var imageUrl = await UploadImageFileAsync(name, imagePath, cancellationToken).ConfigureAwait(false);
 
         progress?.Report("Creating the avatar…");
-        var payload = VrcFileUpload.CreateAvatarPayload(name, imageUrl, releaseStatus, packages);
-        var avatarBody = await SendApiAsync(
+        var avatarId = await CreateAvatarRecordAsync(name, imageUrl, releaseStatus, cancellationToken).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(avatarId))
+        {
+            throw new InvalidOperationException("VRChat created the avatar but returned no id for it, so its bundle cannot be uploaded.");
+        }
+
+        var temporaryBundles = new List<string>();
+        try
+        {
+            var uploadPath = await PrepareBundleAsync(
+                bundlePath, avatarId, progress, temporaryBundles, cancellationToken).ConfigureAwait(false);
+
+            var packages = new List<AvatarBundlePackage>
+            {
+                await UploadBundleFileAsync(
+                    uploadPath,
+                    name,
+                    primaryIsPc ? VrcFileUpload.PcPlatform : VrcFileUpload.AndroidPlatform,
+                    unityVersion,
+                    primaryIsPc ? VrcFileUpload.MaxPcBundleBytes : VrcFileUpload.MaxAndroidBundleBytes,
+                    progress,
+                    cancellationToken).ConfigureAwait(false)
+            };
+
+            // An avatar that exists on Quest as well is one avatar record with two bundles;
+            // uploading them together is what puts it on both platforms at once.
+            if (!string.IsNullOrWhiteSpace(androidBundlePath) && File.Exists(androidBundlePath))
+            {
+                var quest = new FileInfo(androidBundlePath);
+                if (quest.Length > 0)
+                {
+                    var questPath = await PrepareBundleAsync(
+                        androidBundlePath, avatarId, progress, temporaryBundles, cancellationToken).ConfigureAwait(false);
+                    packages.Add(await UploadBundleFileAsync(
+                        questPath,
+                        name,
+                        VrcFileUpload.AndroidPlatform,
+                        androidUnityVersion,
+                        VrcFileUpload.MaxAndroidBundleBytes,
+                        progress,
+                        cancellationToken).ConfigureAwait(false));
+                }
+            }
+
+            progress?.Report("Finishing the avatar…");
+            var update = VrcFileUpload.CreateAvatarPayload(name, imageUrl, releaseStatus, packages);
+
+            // The record was created before its bundles existed; the finished URLs are written
+            // now. A single-platform avatar already carries these keys, and a PC + Quest one
+            // sends them alongside its per-platform list so either shape is understood.
+            var first = packages[0];
+            update["assetUrl"] = first.AssetUrl;
+            update["assetVersion"] = 1;
+            update["platform"] = first.Platform;
+            update["unityVersion"] = first.UnityVersion;
+
+            await UpdateAvatarRecordAsync(avatarId, update, cancellationToken).ConfigureAwait(false);
+
+            _ownAvatars = null;
+            _avatarCache.Remove(avatarId);
+            return new AvatarBundleUpload(avatarId, packages[0].AssetUrl, imageUrl);
+        }
+        catch
+        {
+            // The avatar exists but has no bundle, so nothing can play it: it would only sit
+            // on the account as a broken entry. Cancelling a restore cleans up too.
+            try
+            {
+                await DeleteAvatarAsync(avatarId, CancellationToken.None).ConfigureAwait(false);
+                progress?.Report("The upload did not finish, so the half-made avatar was deleted again.");
+            }
+            catch (Exception)
+            {
+                // Best effort: the original failure is the one worth reporting.
+            }
+
+            throw;
+        }
+        finally
+        {
+            foreach (var path in temporaryBundles)
+            {
+                try
+                {
+                    File.Delete(path);
+                }
+                catch (IOException)
+                {
+                    // A leftover temp bundle is harmless; the next restore makes its own.
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Creates the avatar record a bundle will be uploaded to and returns its id. VRChat
+    /// fills in the bundle and the picture once they have been uploaded.
+    /// </summary>
+    private async Task<string> CreateAvatarRecordAsync(
+        string name,
+        string imageUrl,
+        string releaseStatus,
+        CancellationToken cancellationToken)
+    {
+        var payload = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["name"] = name,
+            ["imageUrl"] = imageUrl,
+            ["releaseStatus"] = releaseStatus
+        };
+
+        var body = await SendApiAsync(
             HttpMethod.Post,
             "avatars",
             JsonContent.Create(payload),
             cancellationToken).ConfigureAwait(false);
 
-        var avatarId = string.Empty;
         try
         {
-            using var document = JsonDocument.Parse(avatarBody);
+            using var document = JsonDocument.Parse(body);
             if (document.RootElement.TryGetProperty("id", out var id))
             {
-                avatarId = id.GetString() ?? string.Empty;
+                return id.GetString() ?? string.Empty;
             }
         }
         catch (JsonException)
         {
-            // The avatar might exist while the response is unreadable; a caller can reload.
+            // An unreadable answer is no id: the caller reports it instead of guessing.
         }
 
-        _ownAvatars = null;
-        if (!string.IsNullOrEmpty(avatarId))
+        return string.Empty;
+    }
+
+    /// <summary>
+    /// Attaches the uploaded bundles and picture to the avatar record created for them.
+    /// </summary>
+    private async Task UpdateAvatarRecordAsync(
+        string avatarId,
+        Dictionary<string, object> payload,
+        CancellationToken cancellationToken)
+    {
+        await SendApiAsync(
+            HttpMethod.Put,
+            $"avatars/{Uri.EscapeDataString(avatarId)}",
+            JsonContent.Create(payload),
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Returns a bundle that names <paramref name="avatarId"/>, writing a temporary copy
+    /// when the file still names the avatar it was built for. A bundle that cannot be
+    /// rewritten (no id in it, or a compression this does not write) is uploaded as it is
+    /// and the caller's upload report says why.
+    /// </summary>
+    private async Task<string> PrepareBundleAsync(
+        string bundlePath,
+        string avatarId,
+        IProgress<string>? progress,
+        List<string> temporary,
+        CancellationToken cancellationToken)
+    {
+        var oldId = AvatarBundlePatcher.ReadAvatarId(bundlePath);
+        if (!AvatarBundlePatcher.IsAvatarId(avatarId) ||
+            !AvatarBundlePatcher.IsAvatarId(oldId) ||
+            string.Equals(oldId, avatarId, StringComparison.OrdinalIgnoreCase))
         {
-            _avatarCache.Remove(avatarId);
+            return bundlePath;
         }
 
-        return new AvatarBundleUpload(avatarId, packages[0].AssetUrl, imageUrl);
+        var folder = Path.Combine(Path.GetTempPath(), "kawaiivrc-restore");
+        Directory.CreateDirectory(folder);
+        var destination = Path.Combine(folder, avatarId + "-" + Guid.NewGuid().ToString("N") + ".vrca");
+
+        progress?.Report("Rewriting the bundle so it carries the new avatar's own id…");
+        var result = await Task.Run(
+            () =>
+            {
+                var ok = AvatarBundlePatcher.TryRewrite(bundlePath, destination, avatarId, out var rewrite, out var message);
+                return (Ok: ok, Rewrite: rewrite, Message: message);
+            },
+            cancellationToken).ConfigureAwait(false);
+
+        if (!result.Ok || result.Rewrite is null)
+        {
+            try
+            {
+                File.Delete(destination);
+            }
+            catch (IOException)
+            {
+                // Nothing was written when the rewrite refused.
+            }
+
+            progress?.Report("This bundle could not be rewritten (" + result.Message +
+                             "), so it is uploaded as it is; VRChat may still refuse it as a copy.");
+            return bundlePath;
+        }
+
+        temporary.Add(destination);
+        progress?.Report(
+            $"Bundle rewritten for the new avatar ({result.Rewrite.IdsReplaced:N0} id(s) replaced, " +
+            $"{result.Rewrite.RewrittenBytes / (1024 * 1024)} MB).");
+        return destination;
     }
 
     /// <summary>

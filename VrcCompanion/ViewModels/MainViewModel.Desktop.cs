@@ -2648,7 +2648,7 @@ public sealed partial class MainViewModel
             ReuploadBundleIdentityIsWarning = false;
             ReuploadBundleIdentityText =
                 "The avatar id inside this 3D file could not be read: " + identity.Note +
-                " That alone does not mean there is a problem, so the restore can still be tried.";
+                " The file is uploaded as it is, so VRChat may still refuse it as a copy of another avatar.";
             return;
         }
 
@@ -2658,8 +2658,8 @@ public sealed partial class MainViewModel
             ReuploadBundleIdentityIsWarning = true;
             ReuploadBundleIdentityText =
                 $"This 3D file was built for {identity.AvatarId}, not for this saved avatar ({expectedId}). " +
-                "VRChat refuses to load a bundle that belongs to another avatar - \"Security checks failed\" - " +
-                "so a restore from this file would make an avatar you cannot wear.";
+                "The restore writes the new avatar's id into the file before uploading, so this may still work - " +
+                "but check that this is the file you meant to restore.";
             return;
         }
 
@@ -2667,7 +2667,7 @@ public sealed partial class MainViewModel
         ReuploadBundleIdentityText = string.IsNullOrWhiteSpace(expectedId)
             ? $"This 3D file carries {identity.AvatarId}, the id of the avatar it was built for."
             : $"This 3D file carries {identity.AvatarId}, the id of the avatar it was built for, and that matches this saved avatar. " +
-              "A copy restored onto an account is a new avatar with a new id, so VRChat's own security check can still refuse it.";
+              "A restored copy is a new avatar, so the restore writes that new id into the file before uploading it.";
     }
 
     // ------------------------------------------ a new name or picture for one restore
