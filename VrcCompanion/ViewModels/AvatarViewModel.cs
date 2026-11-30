@@ -128,6 +128,16 @@ public sealed class AvatarViewModel : ViewModelBase
             () => HasPreviousGlobal));
         ClearGlobalSearchCommand = Track(new RelayCommand(ClearGlobalSearch));
         RefreshBrowseCommand = Track(new RelayCommand(RefreshBrowse, () => !IsGlobalBusy));
+        SaveFavoriteBundleCommand = Track(new AsyncRelayCommand<string>(
+            id => SaveCardBundleAsync(id, AvatarBundleTarget.Favorites),
+            id => !IsSavingBundle && !string.IsNullOrWhiteSpace(id)));
+        SaveSearchBundleCommand = Track(new AsyncRelayCommand<string>(
+            id => SaveCardBundleAsync(id, AvatarBundleTarget.AvatarSearch),
+            id => !IsSavingBundle && !string.IsNullOrWhiteSpace(id)));
+        OpenFavoritesBundleFolderCommand = Track(new RelayCommand(
+            () => OpenBundleFolder(AvatarBundleTarget.Favorites)));
+        OpenSearchBundleFolderCommand = Track(new RelayCommand(
+            () => OpenBundleFolder(AvatarBundleTarget.AvatarSearch)));
 
         ToggleProviderFilterCommand = Track(new RelayCommand(
             () => IsProviderFilterOpen = !IsProviderFilterOpen));
@@ -155,6 +165,9 @@ public sealed class AvatarViewModel : ViewModelBase
         }
 
         SetProviderSelection(true);
+
+        // The two export folders exist before the first save, so they are where the buttons say.
+        AvatarBundleExport.EnsureFolders();
 
         LoadLocalFavorites();
     }
@@ -230,6 +243,30 @@ public sealed class AvatarViewModel : ViewModelBase
     {
         get => _statusMessage;
         set => SetProperty(ref _statusMessage, value);
+    }
+
+    private bool _isSavingBundle;
+    private string? _bundleSaveStatus;
+
+    /// <summary>True while one card's bundle is being downloaded, so a click cannot double up.</summary>
+    public bool IsSavingBundle
+    {
+        get => _isSavingBundle;
+        private set
+        {
+            if (SetProperty(ref _isSavingBundle, value))
+            {
+                SaveFavoriteBundleCommand.RaiseCanExecuteChanged();
+                SaveSearchBundleCommand.RaiseCanExecuteChanged();
+            }
+        }
+    }
+
+    /// <summary>What the last card-to-bundle save did; both avatar lists show it.</summary>
+    public string? BundleSaveStatus
+    {
+        get => _bundleSaveStatus;
+        set => SetProperty(ref _bundleSaveStatus, value);
     }
 
     /// <summary>Shows only the avatars favourited in VRChat, not a local list.</summary>
@@ -1395,6 +1432,15 @@ public sealed class AvatarViewModel : ViewModelBase
     public ObservableCollection<string> UnresolvedFavoriteIds { get; } = new();
 
     public RelayCommand<string> OpenAvatarOnWebCommand { get; }
+
+    /// <summary>Saves a favourite card's own bundle into the Favorites Bundle folder.</summary>
+    public AsyncRelayCommand<string> SaveFavoriteBundleCommand { get; }
+
+    /// <summary>Saves a search result's own bundle into the Avatar Search Bundle folder.</summary>
+    public AsyncRelayCommand<string> SaveSearchBundleCommand { get; }
+
+    public RelayCommand OpenFavoritesBundleFolderCommand { get; }
+    public RelayCommand OpenSearchBundleFolderCommand { get; }
 
     /// <summary>The avatar the account was wearing when the app started.</summary>
     public Avatar? OriginalAvatar => _originalAvatarId is null
@@ -3876,6 +3922,123 @@ public sealed class AvatarViewModel : ViewModelBase
 
     private IReadOnlyList<string> SlotTags(string avatarId)
         => _favoriteTags.TryGetValue(avatarId, out var tags) ? tags : Array.Empty<string>();
+
+    /// <summary>
+    /// Every bundle VRChat reports for an avatar, PC and Quest, skipping impostors and a
+    /// bundle VRChat already marked unloadable.
+    /// </summary>
+    private static IEnumerable<AvatarUnityPackage> BundlesOf(Avatar avatar) =>
+        avatar.UnityPackages.Where(package =>
+            !package.IsImpostor &&
+            !string.Equals(package.ScanStatus, "failed", StringComparison.OrdinalIgnoreCase) &&
+            !string.IsNullOrWhiteSpace(package.AssetUrl) &&
+            (VrcFileUpload.IsPcPlatform(package.Platform) || VrcFileUpload.IsAndroidPlatform(package.Platform)));
+
+    /// <summary>
+    /// Saves one card's own bundle into its page's folder. VRChat serves a bundle only to the
+    /// account that owns the avatar, so a favourite or a found public avatar can be looked at
+    /// but its file is refused - the status line says that instead of pretending it worked.
+    /// </summary>
+    private async Task SaveCardBundleAsync(string? avatarId, AvatarBundleTarget target)
+    {
+        if (string.IsNullOrWhiteSpace(avatarId) || IsSavingBundle)
+        {
+            return;
+        }
+
+        var folderName = AvatarBundleExport.TargetName(target);
+        IsSavingBundle = true;
+        BundleSaveStatus = "Looking up this avatar's bundle…";
+        try
+        {
+            var avatar = FindAvatar(avatarId);
+            var packages = avatar is null ? new List<AvatarUnityPackage>() : BundlesOf(avatar).ToList();
+
+            // A card built from a community index has no bundles; the record read is what
+            // carries them, so it is taken fresh instead of from the lookup cache.
+            if (packages.Count == 0)
+            {
+                avatar = await _api.GetAvatarAsync(avatarId, refresh: true).ConfigureAwait(true);
+                packages = avatar is null ? new List<AvatarUnityPackage>() : BundlesOf(avatar).ToList();
+            }
+
+            if (avatar is null)
+            {
+                BundleSaveStatus = "VRChat did not answer for this avatar, so its bundle was not saved.";
+                return;
+            }
+
+            if (packages.Count == 0)
+            {
+                BundleSaveStatus =
+                    "VRChat did not report a bundle for this avatar - it may be an impostor or a removed upload.";
+                return;
+            }
+
+            Directory.CreateDirectory(AvatarBundleExport.FolderFor(target));
+            var saved = new List<string>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            long bytes = 0;
+            foreach (var package in packages)
+            {
+                var platform = VrcFileUpload.IsPcPlatform(package.Platform)
+                    ? VrcFileUpload.PcPlatform
+                    : VrcFileUpload.AndroidPlatform;
+                if (!seen.Add(platform))
+                {
+                    continue;
+                }
+
+                // A repeat save reads the file already there to tell two avatars with one
+                // name apart; that read stays off the UI thread.
+                var path = await Task.Run(() => AvatarBundleExport.PathFor(
+                    target, avatar.Id, avatar.DisplayName, avatar.AuthorName, platform)).ConfigureAwait(true);
+                BundleSaveStatus =
+                    $"Saving {avatar.DisplayName} ({VrcFileUpload.PlatformLabel(platform)}) into {folderName}…";
+                bytes += await _api.DownloadAvatarBundleAsync(package.AssetUrl!, path).ConfigureAwait(true);
+                saved.Add(Path.GetFileName(path));
+            }
+
+            BundleSaveStatus = saved.Count == 1
+                ? $"Saved {saved[0]} ({bytes / (1024d * 1024d):N1} MB) in {folderName}."
+                : $"Saved {string.Join(" and ", saved)} ({bytes / (1024d * 1024d):N1} MB) in {folderName}.";
+        }
+        catch (VrcApiException ex)
+        {
+            BundleSaveStatus = ex.StatusCode switch
+            {
+                401 => "The session expired. Sign in again to save a bundle.",
+                403 or 404 =>
+                    "VRChat only serves an avatar's bundle to the account that owns it, so this one cannot be saved. " +
+                    "Favourites and search results you uploaded yourself are the ones that work.",
+                _ => $"The bundle was not saved ({ex.StatusCode}): {ex.Message}"
+            };
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or UnauthorizedAccessException
+                                       or InvalidOperationException or OperationCanceledException)
+        {
+            BundleSaveStatus = $"The bundle was not saved: {ex.Message}";
+        }
+        finally
+        {
+            IsSavingBundle = false;
+        }
+    }
+
+    private void OpenBundleFolder(AvatarBundleTarget target)
+    {
+        try
+        {
+            var folder = AvatarBundleExport.FolderFor(target);
+            Directory.CreateDirectory(folder);
+            Process.Start(new ProcessStartInfo(folder) { UseShellExecute = true });
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException
+                                       or System.ComponentModel.Win32Exception)
+        {
+            BundleSaveStatus = $"The {AvatarBundleExport.TargetName(target)} folder could not be opened: {ex.Message}";
+        }
+    }
 
     private void OpenAvatarOnWeb(string? avatarId)
     {

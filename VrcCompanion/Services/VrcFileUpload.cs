@@ -500,6 +500,20 @@ public static class VrcFileUpload
     }
 
     /// <summary>
+    /// The body that attaches one more platform's bundle to an avatar that already exists.
+    /// This is how the SDK puts an Android build on the same blueprint as the PC one: a PUT
+    /// that names only that bundle, and VRChat keeps a unity package per platform.
+    /// </summary>
+    public static Dictionary<string, object> CreatePlatformPackagePayload(AvatarBundlePackage package)
+        => new(StringComparer.Ordinal)
+        {
+            ["assetUrl"] = package.AssetUrl,
+            ["assetVersion"] = 1,
+            ["platform"] = package.Platform,
+            ["unityVersion"] = package.UnityVersion
+        };
+
+    /// <summary>
     /// The body of <c>POST avatars</c> for an avatar that exists on more than one
     /// platform. VRChat keeps one avatar with one bundle per platform, so a restore of
     /// a PC + Quest avatar is a single avatar record listing both, not two avatars.

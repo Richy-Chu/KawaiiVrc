@@ -12,7 +12,7 @@ newer SDK may be the local default: to check SDK 8 compatibility, write a `globa
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.203**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.204**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -128,6 +128,35 @@ file inline and never freed it.
 
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
+
+### What 1.0.204 changed
+
+- **A favourite or a search result can save its own bundle, without making a backup.** The card's
+  new download button calls `AvatarViewModel.SaveCardBundleAsync`, which reads the avatar record
+  fresh (`GetAvatarAsync(..., refresh: true)`, because a community-index card carries no packages)
+  and writes every PC/Quest bundle with `DownloadAvatarBundleAsync`. Favourites land in
+  `%LOCALAPPDATA%\VrcCompanion\Favorites Bundle`, search results in `Avatar Search Bundle`
+  (`Services/AvatarBundleExport.cs`), named like the upload backup: `Neko (PC) - Author.vrca`.
+  A same-named file made from a different avatar is detected from the id inside it and the new one
+  gets the id's tail instead of overwriting it. VRChat serves a bundle only to the account that
+  owns the avatar, so a refusal is a clear status line, not a silent failure.
+- **A restored PC + Quest avatar now really has both builds.** The final update only ever sent the
+  first package's `assetUrl`/`platform`/`unityVersion`, and VRChat's avatar record endpoint does not
+  write the `unityPackages` array we also sent, so the restored copy came back PC-only (seen on the
+  reader's `55-_uwu`, whose backup only had a PC bundle; a Quest bundle that was saved never arrived).
+  `UploadAvatarBundleAsync` now attaches each extra platform the way the SDK does - one more PUT
+  with only that bundle's `assetUrl`, `assetVersion`, `platform` and `unityVersion`
+  (`VrcFileUpload.CreatePlatformPackagePayload`). A refusal of that one PUT is reported and the
+  already-uploaded platform is kept, instead of deleting the whole restored avatar.
+- **A chosen `.vrca` brings its other platform along.** The saved pair sits side by side as
+  `Name (PC) - Author.vrca` and `Name (Quest) - Author.vrca`; `AvatarBundleExport.CompanionBundlePath`
+  finds the sibling next to the chosen file, `ReuploadBundlePlatformText` says both will be sent, and
+  `UploadBundleAsAvatarAsync` makes the PC file primary with the Quest one attached. Choosing either
+  file restores one avatar on both platforms - the same result as restoring from the backup entry,
+  without needing the entry. Do not send them as two separate avatars: that is two PC-only/Quest-only
+  copies with the same name.
+- **Tests: 1369.** `EachExtraPlatformIsAttachedWithItsOwnBundlePayload`, `AChosenBundleFindsTheOtherPlatformSavedBesideIt`,
+  the two export-folder naming cases and the same-name collision case are in `AvatarBundleRestoreTests`.
 
 ### What 1.0.203 changed
 

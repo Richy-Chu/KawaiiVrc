@@ -4181,6 +4181,21 @@
                                            Foreground="{StaticResource AccentHoverBrush}"
                                            Margin="0,4,0,0"
                                            TextWrapping="Wrap" />
+                                <!-- A result's own bundle is saved into its own folder from the card. -->
+                                <TextBlock Text="{Binding AvatarViewModel.BundleSaveStatus}"
+                                           FontSize="10.5"
+                                           Foreground="{StaticResource GreenBrush}"
+                                           Margin="0,6,0,0"
+                                           TextWrapping="Wrap"
+                                           Visibility="{Binding AvatarViewModel.BundleSaveStatus, Converter={StaticResource NullToVis}, ConverterParameter=invert}" />
+                                <Button Style="{StaticResource GhostButton}"
+                                        Padding="9,4"
+                                        FontSize="10"
+                                        Margin="0,6,0,0"
+                                        HorizontalAlignment="Left"
+                                        Content="Open Avatar Search Bundle folder"
+                                        ToolTip="Where this page saves an avatar's .vrca"
+                                        Command="{Binding AvatarViewModel.OpenSearchBundleFolderCommand}" />
                             </StackPanel>
                         </Border>
 
@@ -4318,9 +4333,18 @@
                                                         FontFamily="Segoe MDL2 Assets"
                                                         FontSize="12"
                                                         Padding="8,4"
+                                                        Margin="0,0,6,0"
                                                         IsEnabled="{Binding CanUse}"
                                                         ToolTip="{Binding SecurityCheckFailedHint}"
                                                         Command="{Binding DataContext.AvatarViewModel.ToggleLocalFavoriteCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                        CommandParameter="{Binding Id}" />
+                                                <Button Style="{StaticResource SecondaryButton}"
+                                                        Content="&#xE896;"
+                                                        FontFamily="Segoe MDL2 Assets"
+                                                        FontSize="12"
+                                                        Padding="8,4"
+                                                        ToolTip="Save this avatar's bundle (.vrca) into the Avatar Search Bundle folder"
+                                                        Command="{Binding DataContext.AvatarViewModel.SaveSearchBundleCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
                                                         CommandParameter="{Binding Id}" />
                                             </StackPanel>
                                         </StackPanel>
@@ -4377,6 +4401,22 @@
                                        Foreground="{StaticResource AccentHoverBrush}"
                                        Margin="0,6,0,0"
                                        TextWrapping="Wrap" />
+                            <!-- A card's own bundle can be saved without making a backup: this
+                                 page writes into its own folder, read like the backup files. -->
+                            <TextBlock Text="{Binding AvatarViewModel.BundleSaveStatus}"
+                                       FontSize="10.5"
+                                       Foreground="{StaticResource GreenBrush}"
+                                       Margin="0,6,0,0"
+                                       TextWrapping="Wrap"
+                                       Visibility="{Binding AvatarViewModel.BundleSaveStatus, Converter={StaticResource NullToVis}, ConverterParameter=invert}" />
+                            <Button Style="{StaticResource GhostButton}"
+                                    Padding="9,4"
+                                    FontSize="10"
+                                    Margin="0,6,0,0"
+                                    HorizontalAlignment="Left"
+                                    Content="Open Favorites Bundle folder"
+                                    ToolTip="Where this page saves an avatar's .vrca"
+                                    Command="{Binding AvatarViewModel.OpenFavoritesBundleFolderCommand}" />
 
                             <ItemsControl ItemsSource="{Binding AvatarViewModel.FavoriteSlots}" Margin="0,12,0,0">
                                 <ItemsControl.ItemsPanel>
@@ -4651,9 +4691,18 @@
                                                     FontFamily="Segoe MDL2 Assets"
                                                     FontSize="12"
                                                     Padding="8,4"
+                                                    Margin="0,0,6,0"
                                                     IsEnabled="{Binding CanUse}"
                                                     ToolTip="{Binding SecurityCheckFailedHint}"
                                                     Command="{Binding DataContext.AvatarViewModel.ToggleLocalFavoriteCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                    CommandParameter="{Binding Id}" />
+                                            <Button Style="{StaticResource SecondaryButton}"
+                                                    Content="&#xE896;"
+                                                    FontFamily="Segoe MDL2 Assets"
+                                                    FontSize="12"
+                                                    Padding="8,4"
+                                                    ToolTip="Save this avatar's bundle (.vrca) into the Favorites Bundle folder"
+                                                    Command="{Binding DataContext.AvatarViewModel.SaveFavoriteBundleCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
                                                     CommandParameter="{Binding Id}" />
                                         </StackPanel>
                                     </StackPanel>

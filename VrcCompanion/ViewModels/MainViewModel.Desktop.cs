@@ -2510,6 +2510,7 @@ public sealed partial class MainViewModel
             {
                 OnPropertyChanged(nameof(HasReuploadBundle));
                 OnPropertyChanged(nameof(ReuploadBundleText));
+                OnPropertyChanged(nameof(ReuploadBundlePlatformText));
                 OnPropertyChanged(nameof(CanUploadBundle));
                 UploadBundleAsAvatarCommand.RaiseCanExecuteChanged();
                 QueueBundleIdentityCheck();
@@ -2584,9 +2585,22 @@ public sealed partial class MainViewModel
         }
     }
 
-    public string ReuploadBundlePlatformText => VrcFileUpload.IsAndroidPlatform(_reuploadBundlePlatform)
-        ? "Sent to VRChat as a Quest (Android) build."
-        : "Sent to VRChat as a PC (Windows) build.";
+    public string ReuploadBundlePlatformText
+    {
+        get
+        {
+            // Saving an avatar's bundles writes the PC and Quest files side by side, so a chosen
+            // one brings its companion along: both are sent as one avatar, not two.
+            if (HasReuploadBundle && AvatarBundleExport.CompanionBundlePath(_reuploadBundlePath) is not null)
+            {
+                return "Both builds will be sent as one avatar: the PC and Quest files saved side by side.";
+            }
+
+            return VrcFileUpload.IsAndroidPlatform(_reuploadBundlePlatform)
+                ? "Sent to VRChat as a Quest (Android) build."
+                : "Sent to VRChat as a PC (Windows) build.";
+        }
+    }
 
     /// <summary>What the chosen file says about the avatar it was built for.</summary>
     public string ReuploadBundleIdentityText
@@ -3330,6 +3344,28 @@ public sealed partial class MainViewModel
                           string.Equals(item.QuestBundlePath, bundle, StringComparison.OrdinalIgnoreCase)
             ? null
             : item.QuestBundlePath;
+
+        // A bundle saved from a card sits beside the other platform's file. Choosing one is
+        // choosing that avatar, so the companion is attached too and VRChat gets one avatar on
+        // both platforms - the same shape a backup entry uploads. The PC file becomes primary
+        // because it is the record's main asset, whichever of the two was clicked.
+        if (questBundle is null)
+        {
+            var companion = AvatarBundleExport.CompanionBundlePath(bundle);
+            if (companion is not null && new FileInfo(companion).Length > 0)
+            {
+                if (VrcFileUpload.IsAndroidPlatform(primaryPlatform))
+                {
+                    questBundle = bundle;
+                    bundle = companion;
+                    primaryPlatform = VrcFileUpload.PcPlatform;
+                }
+                else
+                {
+                    questBundle = companion;
+                }
+            }
+        }
 
         // A restore pressed twice made two avatars with the same name on the account, which
         // looks like a bug in the app. The backup remembers which accounts this avatar was

@@ -173,6 +173,71 @@ public sealed class AvatarBundleRestoreTests
     }
 
     [Fact]
+    public void EachExtraPlatformIsAttachedWithItsOwnBundlePayload()
+    {
+        var payload = VrcFileUpload.CreatePlatformPackagePayload(
+            new AvatarBundlePackage("https://files/quest.vrca", "2022.3.22f1", VrcFileUpload.AndroidPlatform));
+
+        Assert.Equal("android", payload["platform"]);
+        Assert.Equal("https://files/quest.vrca", payload["assetUrl"]);
+        Assert.Equal("2022.3.22f1", payload["unityVersion"]);
+        Assert.Equal(1, payload["assetVersion"]);
+        Assert.DoesNotContain("name", payload.Keys);
+    }
+
+    [Fact]
+    public void AFavouriteCardSavesIntoItsOwnFolderWithTheBackupNaming()
+    {
+        var path = AvatarBundleExport.PathFor(
+            AvatarBundleTarget.Favorites, "avtr_1234", "Neko: Maid?", "Kawaii", VrcFileUpload.PcPlatform);
+
+        Assert.Equal("Neko Maid (PC) - Kawaii.vrca", Path.GetFileName(path));
+        Assert.Equal(AvatarBundleExport.FolderFor(AvatarBundleTarget.Favorites), Path.GetDirectoryName(path));
+        Assert.EndsWith(AvatarBundleExport.FavoritesFolderName, AvatarBundleExport.FolderFor(AvatarBundleTarget.Favorites));
+    }
+
+    [Fact]
+    public void ASearchCardSavesIntoTheSearchFolderAndAQuestFileSaysQuest()
+    {
+        var path = AvatarBundleExport.PathFor(
+            AvatarBundleTarget.AvatarSearch, "avtr_1234", "Neko", "Kawaii", VrcFileUpload.AndroidPlatform);
+
+        Assert.Equal("Neko (Quest) - Kawaii.vrca", Path.GetFileName(path));
+        Assert.EndsWith(AvatarBundleExport.SearchFolderName, Path.GetDirectoryName(path));
+    }
+
+    [Fact]
+    public void AChosenBundleFindsTheOtherPlatformSavedBesideIt()
+    {
+        var folder = AvatarBundleExport.FolderFor(AvatarBundleTarget.AvatarSearch);
+        Directory.CreateDirectory(folder);
+        var pc = Path.Combine(folder, "Pair (PC) - Kawaii.vrca");
+        var quest = Path.Combine(folder, "Pair (Quest) - Kawaii.vrca");
+        File.WriteAllText(pc, "pc");
+        File.WriteAllText(quest, "quest");
+
+        Assert.Equal(quest, AvatarBundleExport.CompanionBundlePath(pc));
+        Assert.Equal(pc, AvatarBundleExport.CompanionBundlePath(quest));
+        Assert.Null(AvatarBundleExport.CompanionBundlePath(Path.Combine(folder, "Solo (PC) - Kawaii.vrca")));
+    }
+
+    [Fact]
+    public void TwoAvatarsWithTheSameNameDoNotOverwriteEachOthersSavedBundle()
+    {
+        var folder = AvatarBundleExport.FolderFor(AvatarBundleTarget.Favorites);
+        Directory.CreateDirectory(folder);
+        var first = AvatarBundleExport.PathFor(
+            AvatarBundleTarget.Favorites, "avtr_11111111", "CollideMe", "Kawaii", VrcFileUpload.PcPlatform);
+        File.WriteAllText(first, "not a bundle");
+
+        var second = AvatarBundleExport.PathFor(
+            AvatarBundleTarget.Favorites, "avtr_22222222", "CollideMe", "Kawaii", VrcFileUpload.PcPlatform);
+
+        Assert.Equal("CollideMe (PC) - Kawaii.vrca", Path.GetFileName(first));
+        Assert.Equal("CollideMe (PC) - Kawaii - 22222222.vrca", Path.GetFileName(second));
+    }
+
+    [Fact]
     public void AQuestOnlyAvatarKeepsTheSingleBundleShape()
     {
         var payload = VrcFileUpload.CreateAvatarPayload(

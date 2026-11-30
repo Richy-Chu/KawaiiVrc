@@ -3598,14 +3598,21 @@ public sealed class VrcApiClient : IDisposable
     private DateTimeOffset _avatarDetailCooldownUntil;
     private static readonly TimeSpan AvatarDetailCooldown = TimeSpan.FromSeconds(90);
 
-    public async Task<Avatar?> GetAvatarAsync(string avatarId, CancellationToken cancellationToken = default)
+    /// <param name="refresh">
+    /// Reads the record again even when one is cached. A card built from a community index
+    /// carries no bundles, and saving its .vrca needs the avatar's own packages.
+    /// </param>
+    public async Task<Avatar?> GetAvatarAsync(
+        string avatarId,
+        CancellationToken cancellationToken = default,
+        bool refresh = false)
     {
         if (string.IsNullOrWhiteSpace(avatarId))
         {
             return null;
         }
 
-        if (_avatarCache.TryGetValue(avatarId, out var cached))
+        if (!refresh && _avatarCache.TryGetValue(avatarId, out var cached))
         {
             return cached;
         }
@@ -3960,6 +3967,35 @@ public sealed class VrcApiClient : IDisposable
             update["unityVersion"] = first.UnityVersion;
 
             await UpdateAvatarRecordAsync(avatarId, update, cancellationToken).ConfigureAwait(false);
+
+            // The second platform is attached the way the SDK uploads one: another PUT naming
+            // only that bundle. VRChat keeps a unity package per platform, so the PC and Quest
+            // builds stay on the same avatar. A restored PC + Quest avatar used to come back
+            // PC-only because the extra platform existed only inside the update body, which
+            // VRChat's record endpoint does not write. A refused PUT must not lose the build
+            // that already went up: the avatar keeps its platform and the line says which one
+            // is missing, rather than the whole restore being deleted.
+            foreach (var extra in packages.Skip(1))
+            {
+                var extraLabel = VrcFileUpload.PlatformLabel(extra.Platform);
+                progress?.Report($"Attaching the {extraLabel} bundle to the same avatar…");
+                try
+                {
+                    await UpdateAvatarRecordAsync(
+                        avatarId,
+                        VrcFileUpload.CreatePlatformPackagePayload(extra),
+                        cancellationToken).ConfigureAwait(false);
+                }
+                catch (VrcApiException ex)
+                {
+                    progress?.Report(
+                        $"VRChat kept the avatar but did not take the {extraLabel} build ({ex.StatusCode}): {ex.Message}");
+                }
+                catch (Exception ex) when (ex is HttpRequestException or JsonException)
+                {
+                    progress?.Report($"VRChat kept the avatar but did not take the {extraLabel} build: {ex.Message}");
+                }
+            }
 
             _ownAvatars = null;
             _avatarCache.Remove(avatarId);
