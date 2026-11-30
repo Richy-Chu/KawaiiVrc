@@ -3292,7 +3292,9 @@ public sealed partial class MainViewModel
         // A restore pressed twice made two avatars with the same name on the account, which
         // looks like a bug in the app. The backup remembers which accounts this avatar was
         // already created on, and the library catches one restored before that was recorded.
-        var alreadyHere = item.WasRestoredOn(CurrentUser?.Id, _reuploadBackup?.AccountId);
+        var saved = _reuploadBackup?.Avatars.FirstOrDefault(candidate =>
+            string.Equals(candidate.Id, item.Id, StringComparison.Ordinal));
+        var alreadyHere = saved?.WasRestoredOn(CurrentUser?.Id, _reuploadBackup?.AccountId) == true;
         if (!ReuploadAllowDuplicate && (alreadyHere || AccountHasAvatarNamed(name)))
         {
             ReuploadBundleStatus = alreadyHere
