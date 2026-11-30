@@ -3857,6 +3857,12 @@ public sealed class VrcApiClient : IDisposable
 
         // An avatar can be Quest-only; then its single bundle is the android one.
         var primaryIsPc = VrcFileUpload.IsPcPlatform(primaryPlatform);
+        var primaryBundlePlatform = primaryIsPc ? VrcFileUpload.PcPlatform : VrcFileUpload.AndroidPlatform;
+
+        // What the bundle was built with, resolved before the record exists: VRChat fills a
+        // record created without it with its own old default ("Unity version 2018.1.1a1 too
+        // old", 418) and then refuses the bundle that record is for.
+        var primaryBundleUnity = VrcFileUpload.UnityVersionFor(bundlePath, unityVersion);
 
         // The record is created before the bundle is uploaded, because the bundle has to
         // carry the id of the avatar it becomes: VRChat's security check compares the id
@@ -3870,7 +3876,13 @@ public sealed class VrcApiClient : IDisposable
         var imageUrl = await UploadImageFileAsync(name, imagePath, cancellationToken).ConfigureAwait(false);
 
         progress?.Report("Creating the avatar…");
-        var avatarId = await CreateAvatarRecordAsync(name, imageUrl, releaseStatus, cancellationToken).ConfigureAwait(false);
+        var avatarId = await CreateAvatarRecordAsync(
+            name,
+            imageUrl,
+            releaseStatus,
+            primaryBundlePlatform,
+            primaryBundleUnity,
+            cancellationToken).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(avatarId))
         {
             throw new InvalidOperationException("VRChat created the avatar but returned no id for it, so its bundle cannot be uploaded.");
@@ -3893,8 +3905,8 @@ public sealed class VrcApiClient : IDisposable
                 await UploadBundleFileAsync(
                     uploadPath,
                     name,
-                    primaryIsPc ? VrcFileUpload.PcPlatform : VrcFileUpload.AndroidPlatform,
-                    unityVersion,
+                    primaryBundlePlatform,
+                    primaryBundleUnity,
                     primaryIsPc ? VrcFileUpload.MaxPcBundleBytes : VrcFileUpload.MaxAndroidBundleBytes,
                     progress,
                     cancellationToken).ConfigureAwait(false)
@@ -3984,13 +3996,22 @@ public sealed class VrcApiClient : IDisposable
         string name,
         string imageUrl,
         string releaseStatus,
+        string platform,
+        string unityVersion,
         CancellationToken cancellationToken)
     {
+        // platform and unityVersion are not decoration: a record created without them gets
+        // VRChat's own old default Unity build, and the upload of a bundle built for a
+        // current SDK is then refused with 418 "Unity version 2018.1.1a1 too old".
         var payload = new Dictionary<string, object?>(StringComparer.Ordinal)
         {
             ["name"] = name,
             ["imageUrl"] = imageUrl,
-            ["releaseStatus"] = releaseStatus
+            ["releaseStatus"] = releaseStatus,
+            ["platform"] = platform,
+            ["unityVersion"] = unityVersion,
+            ["assetVersion"] = 1,
+            ["tags"] = Array.Empty<string>()
         };
 
         var body = await SendApiAsync(

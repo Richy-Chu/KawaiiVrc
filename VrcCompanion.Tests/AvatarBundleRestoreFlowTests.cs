@@ -92,6 +92,34 @@ public sealed class AvatarBundleRestoreFlowTests
     }
 
     [Fact]
+    public async Task ANewAvatarRecordCarriesItsOwnPlatformAndTheBundlesUnityBuild()
+    {
+        // A record created without these takes VRChat's own old default, and the upload is
+        // then refused with 418 "Unity version 2018.1.1a1 too old".
+        var server = new RestoreServer();
+        var picture = TempPng();
+        try
+        {
+            using var client = Api(server);
+
+            await client.UploadAvatarBundleAsync(
+                Fixture("avatar-bundle-lzma.vrca"),
+                picture,
+                "Restored Neko",
+                "private");
+
+            Assert.NotNull(server.CreateBody);
+            Assert.Contains("\"unityVersion\":\"2019.4.31f1\"", server.CreateBody, StringComparison.Ordinal);
+            Assert.Contains("\"platform\":\"standalonewindows\"", server.CreateBody, StringComparison.Ordinal);
+            Assert.Contains("\"releaseStatus\":\"private\"", server.CreateBody, StringComparison.Ordinal);
+        }
+        finally
+        {
+            File.Delete(picture);
+        }
+    }
+
+    [Fact]
     public async Task ARestoreThatFailsWhileFillingInTheRecordDeletesTheHalfMadeAvatar()
     {
         var server = new RestoreServer(failFillIn: true);
@@ -165,6 +193,8 @@ public sealed class AvatarBundleRestoreFlowTests
 
         public string? FillInBody { get; private set; }
 
+        public string? CreateBody { get; private set; }
+
         protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
             CancellationToken cancellationToken)
@@ -226,6 +256,7 @@ public sealed class AvatarBundleRestoreFlowTests
 
             if (request.Method == HttpMethod.Post && path.EndsWith("/avatars", StringComparison.Ordinal))
             {
+                CreateBody = body;
                 return Json($"{{\"id\":\"{NewAvatarId}\"}}");
             }
 

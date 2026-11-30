@@ -12,7 +12,7 @@ newer SDK may be the local default: to check SDK 8 compatibility, write a `globa
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.199**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.200**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -128,6 +128,18 @@ file inline and never freed it.
 
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
+
+### What 1.0.200 changed
+
+- **A created avatar record must carry its platform and Unity build.** 1.0.199 sent `POST avatars` with
+  only name, `imageUrl` and `releaseStatus`. VRChat fills a record with no `unityVersion` with its own old
+  default, and every later upload of a bundle built for a current SDK came back
+  `418 Unity version 2018.1.1a1 too old`. `CreateAvatarRecordAsync` now sends `platform`, `unityVersion`
+  (resolved with `UnityVersionFor` from the bundle, then the recorded version, then the SDK default),
+  `assetVersion` and an empty `tags`. **Do not trim that payload back to name/image/releaseStatus:** the
+  server default is not the current SDK.
+- **Tests: 1346.** `AvatarBundleRestoreFlowTests` adds the create body carrying
+  `"unityVersion":"2019.4.31f1"` and `"platform":"standalonewindows"` for the fixture bundle.
 
 ### What 1.0.199 changed
 
