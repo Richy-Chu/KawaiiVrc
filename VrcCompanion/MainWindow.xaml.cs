@@ -1482,12 +1482,6 @@ public partial class MainWindow : Window
     // moves the popup to avoid. Controls keep their own mouse input (IsInteractiveControl).
     private Point _reuploadDragFrom;
 
-    /// <summary>Choosing an account in the restore window signs it in right there.</summary>
-    private void OnReuploadDestinationClosed(object? sender, EventArgs e)
-    {
-        _viewModel.ReuploadDestinationPicked();
-    }
-
     private void OnReuploadDragStart(object sender, MouseButtonEventArgs e)
     {
         if (sender is not UIElement element)

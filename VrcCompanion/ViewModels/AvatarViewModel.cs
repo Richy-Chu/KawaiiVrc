@@ -1831,7 +1831,28 @@ public sealed class AvatarViewModel : ViewModelBase
                 Services.AvatarLibraryCache.Save(accountId, _library);
             }
 
-            StatusMessage = $"Deleted \"{avatar.DisplayName}\" from your account.";
+            // The backup remembers every account this avatar was restored onto, and a restore
+            // refuses to make a second copy. The copy is gone now, so forget it there too -
+            // otherwise a fresh restore would need "Add another copy".
+            var forgiven = 0;
+            if (!string.IsNullOrWhiteSpace(accountId))
+            {
+                foreach (var saved in Services.AvatarBackupService.ListBackups())
+                {
+                    if (Services.AvatarBackupService.Load(saved.AccountId) is not { } backup)
+                    {
+                        continue;
+                    }
+
+                    if (Services.AvatarBackupService.ClearRestoredOn(backup, avatar.Id, accountId))
+                    {
+                        forgiven++;
+                    }
+                }
+            }
+
+            StatusMessage = $"Deleted \"{avatar.DisplayName}\" from your account." +
+                            (forgiven > 0 ? " The backup no longer counts it as restored, so it can be restored fresh." : string.Empty);
         }
         catch (VrcApiException ex)
         {

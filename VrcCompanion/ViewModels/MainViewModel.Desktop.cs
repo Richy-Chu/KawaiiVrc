@@ -198,6 +198,8 @@ public sealed partial class MainViewModel
         UploadBundleAsAvatarCommand = Track(new AsyncRelayCommand(UploadBundleAsAvatarAsync, () => CanUploadBundle));
         SwitchReuploadAccountCommand = Track(new AsyncRelayCommand(
             SwitchReuploadAccountAsync, () => ShowReuploadSignIn && !IsReuploadSwitching));
+        UseReuploadAccountCommand = Track(new RelayCommand<ReuploadAccountOption>(
+            UseReuploadAccount, option => option is not null && !IsReuploadSwitching));
         CancelBundleUploadCommand = Track(new RelayCommand(CancelBundleUpload, () => IsBundleUploading));
         SaveCurrentBundleCommand = Track(new AsyncRelayCommand(SaveCurrentBundleAsync, () => !IsBundleUploading && CurrentReupload is not null));
         RestoreAllBundlesCommand = Track(new AsyncRelayCommand(RestoreAllBundlesAsync, () => !IsBundleUploading && !IsBusy && HasReuploadItems));
@@ -3486,6 +3488,7 @@ public sealed partial class MainViewModel
             if (SetProperty(ref _reuploadSwitchBusy, value))
             {
                 SwitchReuploadAccountCommand.RaiseCanExecuteChanged();
+                UseReuploadAccountCommand?.RaiseCanExecuteChanged();
             }
         }
     }
@@ -3498,6 +3501,20 @@ public sealed partial class MainViewModel
     }
 
     public AsyncRelayCommand SwitchReuploadAccountCommand { get; private set; } = null!;
+
+    /// <summary>One button per account in step 2: it selects that account and signs it in.</summary>
+    public RelayCommand<ReuploadAccountOption> UseReuploadAccountCommand { get; private set; } = null!;
+
+    private void UseReuploadAccount(ReuploadAccountOption? option)
+    {
+        if (option is null)
+        {
+            return;
+        }
+
+        ReuploadTarget = option;
+        ReuploadDestinationPicked();
+    }
 
     private async Task SwitchReuploadAccountAsync()
     {
@@ -4941,6 +4958,14 @@ public sealed record ReuploadAccountOption(
         : IsSignedIn
             ? $"{DisplayName} · signed in"
             : DisplayName;
+
+    /// <summary>The line under the name in the restore window's account list.</summary>
+    public string RowHint => IsSignedIn
+        ? "Signed in now - a restore lands here."
+        : "Saved on this PC - the button signs it in without leaving this window.";
+
+    /// <summary>What the row's own button does, so a click is never a guess.</summary>
+    public string ActionLabel => IsSignedIn ? "Use this account" : "Sign in & use";
 }
 
 /// <summary>One of the account's own avatars a saved picture can be restored onto.</summary>

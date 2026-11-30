@@ -3120,28 +3120,49 @@
                                                                        Style="{StaticResource MutedText}"
                                                                        TextWrapping="Wrap"
                                                                        Margin="0,3,0,6" />
-                                                            <ComboBox ItemsSource="{Binding ReuploadDestinations}"
-                                                                      SelectedItem="{Binding ReuploadTarget, Mode=TwoWay}"
-                                                                      DisplayMemberPath="Label"
-                                                                      Margin="0,0,0,4"
-                                                                      MinHeight="32"
-                                                                      DropDownClosed="OnReuploadDestinationClosed" />
+                                                            <!-- One row per account with its own button: a dropdown needed a
+                                                                 selection AND a close to line up, and a click that missed either
+                                                                 did nothing at all. -->
+                                                            <ItemsControl ItemsSource="{Binding ReuploadDestinations}" Margin="0,2,0,2">
+                                                                <ItemsControl.ItemTemplate>
+                                                                    <DataTemplate>
+                                                                        <Border Background="{StaticResource InputBrush}"
+                                                                                BorderBrush="{StaticResource SoftBorderBrush}"
+                                                                                BorderThickness="1"
+                                                                                CornerRadius="9"
+                                                                                Padding="10,7"
+                                                                                Margin="0,0,0,5">
+                                                                            <Grid>
+                                                                                <Grid.ColumnDefinitions>
+                                                                                    <ColumnDefinition Width="*" />
+                                                                                    <ColumnDefinition Width="Auto" />
+                                                                                </Grid.ColumnDefinitions>
+                                                                                <StackPanel Margin="0,0,8,0">
+                                                                                    <TextBlock Text="{Binding DisplayName}"
+                                                                                               FontSize="12"
+                                                                                               FontWeight="SemiBold"
+                                                                                               TextTrimming="CharacterEllipsis" />
+                                                                                    <TextBlock Text="{Binding RowHint}"
+                                                                                               FontSize="9.5"
+                                                                                               Foreground="{StaticResource MutedBrush}"
+                                                                                               TextWrapping="Wrap" />
+                                                                                </StackPanel>
+                                                                                <Button Grid.Column="1"
+                                                                                        Style="{StaticResource SecondaryButton}"
+                                                                                        Content="{Binding ActionLabel}"
+                                                                                        Padding="11,4"
+                                                                                        FontSize="10.5"
+                                                                                        VerticalAlignment="Center"
+                                                                                        Command="{Binding DataContext.UseReuploadAccountCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                                                        CommandParameter="{Binding}" />
+                                                                            </Grid>
+                                                                        </Border>
+                                                                    </DataTemplate>
+                                                                </ItemsControl.ItemTemplate>
+                                                            </ItemsControl>
                                                             <TextBlock Text="{Binding ReuploadTargetText}"
                                                                        Style="{StaticResource MutedText}"
                                                                        TextWrapping="Wrap" />
-                                                            <TextBlock Text="Picking a saved account here signs it in, so the restore never has to leave this window."
-                                                                       Style="{StaticResource MutedText}"
-                                                                       FontSize="9.5"
-                                                                       TextWrapping="Wrap"
-                                                                       Margin="0,4,0,0" />
-                                                            <Button Style="{StaticResource SecondaryButton}"
-                                                                    Content="Sign in to this account"
-                                                                    HorizontalAlignment="Left"
-                                                                    Padding="11,5"
-                                                                    FontSize="10.5"
-                                                                    Margin="0,6,0,0"
-                                                                    Command="{Binding SwitchReuploadAccountCommand}"
-                                                                    Visibility="{Binding ShowReuploadSignIn, Converter={StaticResource BoolToVis}}" />
                                                             <TextBlock Text="Signing in…"
                                                                        Style="{StaticResource MutedText}"
                                                                        FontSize="10"

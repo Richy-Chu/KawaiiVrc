@@ -12,7 +12,7 @@ newer SDK may be the local default: to check SDK 8 compatibility, write a `globa
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.197**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.198**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -128,6 +128,21 @@ file inline and never freed it.
 
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
+
+### What 1.0.198 changed
+
+- **Deleting a restored avatar forgets the restore.** `AvatarBackupService.ClearRestoredOn` removes the
+  account from `ReuploadedOn` (and clears the legacy `Reuploaded` flag when the account is the
+  backup's own), and `AvatarViewModel.DeleteSelectedAvatarAsync` runs it across
+  `AvatarBackupService.ListBackups()` after VRChat accepts the delete. Without it the duplicate guard
+  kept refusing a fresh restore of the same avatar. The entry itself is never removed.
+- **Step 2 of the restore window is a list of accounts with a button each, not a dropdown.** A ComboBox
+  needed a selection and a close to line up, and a click that missed either did nothing; the handler
+  behind it also depended on the dropdown's event. `UseReuploadAccountCommand` takes the row, sets
+  `ReuploadTarget`, and runs `SwitchToAccountAsync` — a click cannot be lost in selection state.
+  **Do not put the account choice back behind a dropdown or a hidden command.**
+- **Tests: 1331.** `AvatarBundleRestoreTests` adds clearing a restore on another account, clearing the
+  legacy flag on the backup's own account, and a no-op when nothing was recorded.
 
 ### What 1.0.197 changed
 

@@ -111,6 +111,46 @@ public sealed class AvatarBundleRestoreTests
     }
 
     [Fact]
+    public void DeletingARestoredCopyLetsTheSameAccountRestoreItAgain()
+    {
+        var backup = new UploadedAvatarBackup { AccountId = "usr_source", AccountName = "Kawaii" };
+        var entry = new UploadedAvatarSnapshot { Id = "avtr_x", Name = "Neko" };
+        backup.Avatars.Add(entry);
+        AvatarBackupService.MarkRestoredOn(backup, "avtr_x", "usr_other", writeIndex: false);
+
+        Assert.True(entry.WasRestoredOn("usr_other"));
+        Assert.True(AvatarBackupService.ClearRestoredOn(backup, "avtr_x", "usr_other", writeIndex: false));
+
+        Assert.False(entry.WasRestoredOn("usr_other"));
+        Assert.Empty(entry.ReuploadedOn ?? new List<string>());
+    }
+
+    [Fact]
+    public void DeletingTheCopyOnTheBackupsOwnAccountClearsItsLegacyFlag()
+    {
+        var backup = new UploadedAvatarBackup { AccountId = "usr_source" };
+        var entry = new UploadedAvatarSnapshot { Id = "avtr_y", Reuploaded = true };
+        backup.Avatars.Add(entry);
+
+        Assert.True(AvatarBackupService.ClearRestoredOn(backup, "avtr_y", "usr_source", writeIndex: false));
+
+        Assert.False(entry.Reuploaded);
+        Assert.False(entry.WasRestoredOn("usr_source", "usr_source"));
+    }
+
+    [Fact]
+    public void ClearingARestoreThatWasNeverRecordedChangesNothing()
+    {
+        var backup = new UploadedAvatarBackup { AccountId = "usr_source" };
+        var entry = new UploadedAvatarSnapshot { Id = "avtr_z" };
+        backup.Avatars.Add(entry);
+
+        Assert.False(AvatarBackupService.ClearRestoredOn(backup, "avtr_z", "usr_other", writeIndex: false));
+        Assert.False(AvatarBackupService.ClearRestoredOn(backup, "avtr_missing", "usr_other", writeIndex: false));
+        Assert.False(entry.Reuploaded);
+    }
+
+    [Fact]
     public void AnAvatarOnBothPlatformsIsOneRecordWithTwoBundles()
     {
         var payload = VrcFileUpload.CreateAvatarPayload(

@@ -641,6 +641,49 @@ public static class AvatarBackupService
         return true;
     }
 
+    /// <summary>
+    /// Forgets that an avatar was restored onto an account, because the copy that restore
+    /// made has just been deleted. The entry itself stays: the next restore is a fresh copy
+    /// instead of being refused as a duplicate.
+    /// </summary>
+    public static bool ClearRestoredOn(
+        UploadedAvatarBackup backup,
+        string avatarId,
+        string accountId,
+        bool writeIndex = true)
+    {
+        var entry = backup.Avatars.FirstOrDefault(item =>
+            string.Equals(item.Id, avatarId, StringComparison.Ordinal));
+        if (entry is null || string.IsNullOrWhiteSpace(accountId))
+        {
+            return false;
+        }
+
+        var removed = entry.ReuploadedOn?.RemoveAll(id =>
+            string.Equals(id, accountId, StringComparison.Ordinal)) > 0;
+
+        // The legacy flag only ever meant "restored on the backup's own account".
+        var clearedLegacy = false;
+        if (!string.IsNullOrWhiteSpace(backup.AccountId) &&
+            string.Equals(backup.AccountId, accountId, StringComparison.Ordinal))
+        {
+            clearedLegacy = entry.Reuploaded;
+            entry.Reuploaded = false;
+        }
+
+        if (!removed && !clearedLegacy)
+        {
+            return false;
+        }
+
+        if (writeIndex)
+        {
+            WriteIndex(backup);
+        }
+
+        return true;
+    }
+
     public static bool SetReuploaded(UploadedAvatarBackup backup, string avatarId, bool reuploaded)
     {
         var entry = backup.Avatars.FirstOrDefault(item =>
