@@ -21,6 +21,30 @@ namespace VrcCompanion.Tests;
 [ResetSeams]
 public class AvatarViewModelBrowseTests
 {
+    private sealed class CapturingIndexHandler : HttpMessageHandler
+    {
+        public List<(string Host, string Path, string Query, string UserAgent)> Requests { get; } = new();
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            Requests.Add((
+                request.RequestUri?.Host ?? string.Empty,
+                request.RequestUri?.AbsolutePath ?? string.Empty,
+                request.RequestUri?.Query ?? string.Empty,
+                // The typed readback drops a value .NET could not parse into a product
+                // token, so read the raw store; the wire probe test covers transmission.
+                request.Headers.NonValidated.TryGetValues("User-Agent", out var agents)
+                    ? string.Join(" ", agents)
+                    : string.Empty));
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("[]", Encoding.UTF8, "application/json")
+            });
+        }
+    }
+
     private sealed class ToggleHandler : HttpMessageHandler
     {
         public bool Html { get; set; } = true;
@@ -56,13 +80,12 @@ public class AvatarViewModelBrowseTests
             CancellationToken cancellationToken)
         {
             Requests++;
-            // VRCNDb answers with {results:[...]} and AviSeek's catalogue feed with
-            // {avatars:[...]}; every other index answers with a bare array.
-            var isVrcndb = request.RequestUri?.Host.Contains("vrcnext", StringComparison.OrdinalIgnoreCase) == true;
+            // AviSeek's catalogue feed answers {avatars:[...]}; every VRCX-protocol index,
+            // VRCNDb and avtr.icu included, answers with a bare array.
             var isAviSeekCatalog = request.RequestUri?.AbsolutePath.Contains("/api/avatars/all", StringComparison.Ordinal) == true;
             var body = Html
                 ? CapturedHtml
-                : isAviSeekCatalog ? "{\"avatars\":" + Json + "}" : isVrcndb ? "{\"results\":" + Json + "}" : Json;
+                : isAviSeekCatalog ? "{\"avatars\":" + Json + "}" : Json;
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
                 RequestMessage = request,
@@ -1244,6 +1267,48 @@ public class AvatarViewModelBrowseTests
             }
 
             Assert.Equal(20, handler.Requests);
+        }
+        finally
+        {
+            TestHooks.UseCommunityHandler(null);
+        }
+    }
+
+    [Fact]
+    public async Task TheIndexesWithAnEdgeRuleAreAskedTheWayItAccepts()
+    {
+        // Measured 2026-11-30: WorldBalancer and AvatarRecovery answer 403 to a
+        // product-only agent (Cloudflare page / "User-Agent is banned"), and VRCNDb's
+        // signed /api/search route refuses everyone that is not VRCNext. The VRCX
+        // identity and VRCNDb's unsigned /api/vrcx route are what make all three answer.
+        var handler = new CapturingIndexHandler();
+        TestHooks.UseCommunityHandler(handler);
+        try
+        {
+            var api = new VrcApiClient();
+            var probe = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            await api.SearchAllCommunityAvatarsAsync(
+                "neko",
+                limit: 25,
+                providerLimit: 25,
+                indexResults: probe,
+                providers: new[] { "AvatarRecovery", "WorldBalancer", "VRCNDb", "PAW" });
+
+            var recovery = Assert.Single(handler.Requests.Where(r => r.Host == "api.avatarrecovery.com"));
+            Assert.Contains(VrcApiClient.VrcxProtocolToken, recovery.UserAgent);
+
+            var balancer = Assert.Single(handler.Requests.Where(r => r.Host.Contains("worldbalancer")));
+            Assert.Contains(VrcApiClient.VrcxProtocolToken, balancer.UserAgent);
+
+            var vrcndb = Assert.Single(handler.Requests.Where(r => r.Host == "db.vrcnext.com"));
+            Assert.Equal("/api/vrcx", vrcndb.Path);
+            Assert.Contains(VrcApiClient.VrcxProtocolToken, vrcndb.UserAgent);
+            Assert.Contains("search=neko", vrcndb.Query);
+
+            // An index that never had an edge problem gets no VRCX identity: it keeps the
+            // client's own agent (the fake pipeline has none, so nothing is sent here).
+            var paw = Assert.Single(handler.Requests.Where(r => r.Host.Contains("amelia")));
+            Assert.DoesNotContain(VrcApiClient.VrcxProtocolToken, paw.UserAgent);
         }
         finally
         {

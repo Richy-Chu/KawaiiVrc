@@ -1568,7 +1568,7 @@ public class FriendAvatarProfileTests
 
             if (string.Equals(host, "db.vrcnext.com", StringComparison.OrdinalIgnoreCase))
             {
-                return Json("""{ "results": [] }""");
+                return Json("[]");
             }
 
             return Json("[]");

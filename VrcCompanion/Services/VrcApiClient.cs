@@ -139,6 +139,18 @@ public sealed class VrcApiClient : IDisposable
     internal static readonly string RepositoryUserAgent =
         BuildProductUserAgent("https://github.com/Richy-Chu/KawaiiVrc");
 
+    /// <summary>
+    /// The VRCX protocol token the avatar indexes' edge rules accept. WorldBalancer and
+    /// AvatarRecovery answer 403 to a product-only agent, and AvatarRecovery bans an
+    /// outdated VRCX outright ("This User-Agent is banned from accessing the API"), so
+    /// this carries a recent release. Bump the token when one of them refuses it; the
+    /// app still names itself first, so the traffic stays identifiable.
+    /// </summary>
+    internal const string VrcxProtocolToken = "VRCX/2025.11.1";
+
+    internal static readonly string VrcxProviderUserAgent =
+        BuildProductUserAgent(VrcxProtocolToken);
+
     private static string BuildProductUserAgent(string contact = "contact@vrccompanion.app")
     {
         var version = typeof(VrcApiClient).Assembly.GetName().Version is { } assemblyVersion
@@ -2988,9 +3000,10 @@ public sealed class VrcApiClient : IDisposable
     }
 
     /// <summary>
-    /// VRCNDb (db.vrcnext.com) indexes well over a million avatars and has its own
-    /// response shape: {page, limit, total, has_more, results:[{id, name,
-    /// author_id, author_name, thumbnail}]}. Thumbnails are site-relative.
+    /// VRCNDb (db.vrcnext.com) indexes well over a million avatars. It is read through
+    /// the public VRCX route, which answers a bare array of VRCX records; the signed
+    /// VRCNext route wraps the same records in {page, limit, total, has_more, results},
+    /// and that shape is still accepted. Either route may give a site-relative thumbnail.
     /// </summary>
     internal async Task<List<Avatar>> FetchVrcndbAsync(
         string query,
@@ -3002,9 +3015,18 @@ public sealed class VrcApiClient : IDisposable
         var results = new List<Avatar>();
         try
         {
-            using var response = await CommunityHttpForThisClient.GetAsync(
-                $"https://db.vrcnext.com/api/search?q={Uri.EscapeDataString(query)}&limit={limit}&page={page}",
-                cancellationToken);
+            // VRCNDb's own route (/api/search.php) is signed for VRCNext alone: it needs an
+            // HMAC over the path with a key compiled into that client. The public VRCX route
+            // answers the same records as a bare array with no signing. It has no page
+            // counter (page and offset are ignored), so a later page widens the window with
+            // n and drops the rows the earlier pages already returned.
+            var skip = Math.Max(0, (Math.Max(1, page) - 1) * limit);
+            var window = Math.Clamp(skip + limit, limit, MaxVrcndbRows);
+            using var request = new HttpRequestMessage(
+                HttpMethod.Get,
+                $"https://db.vrcnext.com/api/vrcx?search={Uri.EscapeDataString(query.Trim())}&n={window}");
+            request.Headers.TryAddWithoutValidation("User-Agent", VrcxProviderUserAgent);
+            using var response = await CommunityHttpForThisClient.SendAsync(request, cancellationToken);
             if (!response.IsSuccessStatusCode)
             {
                 System.Diagnostics.Debug.WriteLine($"VRCNDb: HTTP {(int)response.StatusCode}");
@@ -3021,12 +3043,23 @@ public sealed class VrcApiClient : IDisposable
                 return results;
             }
 
-            if (!document.RootElement.TryGetProperty("results", out var array) ||
-                array.ValueKind != System.Text.Json.JsonValueKind.Array)
+            // The VRCX route answers a bare array; the signed route wrapped its rows in
+            // {results:[...]}. Both shapes are accepted so a change either way still reads.
+            var root = document.RootElement;
+            if (root.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                root.TryGetProperty("results", out var wrapped) &&
+                wrapped.ValueKind == System.Text.Json.JsonValueKind.Array)
+            {
+                root = wrapped;
+            }
+
+            if (root.ValueKind != System.Text.Json.JsonValueKind.Array)
             {
                 MarkIndexResult(indexResults, "VRCNDb", -1);
                 return results;
             }
+
+            var array = root;
 
             foreach (var item in array.EnumerateArray())
             {
@@ -3036,7 +3069,7 @@ public sealed class VrcApiClient : IDisposable
                     continue;
                 }
 
-                var thumb = FirstString(item, "thumbnail") ?? string.Empty;
+                var thumb = FirstString(item, "thumbnailImageUrl", "imageUrl", "thumbnail") ?? string.Empty;
                 if (thumb.StartsWith("/", StringComparison.Ordinal))
                 {
                     thumb = "https://db.vrcnext.com" + thumb;
@@ -3046,8 +3079,8 @@ public sealed class VrcApiClient : IDisposable
                 {
                     Id = id,
                     Name = FirstString(item, "name") ?? id,
-                    AuthorId = FirstString(item, "author_id") ?? string.Empty,
-                    AuthorName = FirstString(item, "author_name") ?? "Community database",
+                    AuthorId = FirstString(item, "authorId", "author_id") ?? string.Empty,
+                    AuthorName = FirstString(item, "authorName", "author_name") ?? "Community database",
                     ImageUrl = thumb,
                     ThumbnailImageUrl = thumb,
                     ReleaseStatus = "public",
@@ -3057,6 +3090,11 @@ public sealed class VrcApiClient : IDisposable
                     Tags = StringList(item, "tags"),
                     SourceName = "VRCNDb"
                 });
+            }
+
+            if (skip > 0)
+            {
+                results = results.Skip(skip).ToList();
             }
         }
         catch (Exception ex)
@@ -3079,6 +3117,9 @@ public sealed class VrcApiClient : IDisposable
     // with 889, so the budget is sized to hold far more rows than the cap needs
     // while refusing oversized bodies outright.
     internal const int MaxProviderBytes = 400_000;
+
+    /// <summary>How wide one VRCNDb window may get when a later page is asked for.</summary>
+    private const int MaxVrcndbRows = 300;
 
     internal static async Task<string> ReadLimitedBodyAsync(
         HttpContent content,
@@ -3258,12 +3299,13 @@ public sealed class VrcApiClient : IDisposable
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
             request.Headers.TryAddWithoutValidation("Referer", "https://vrcx.app");
-            // AvatarRecovery bans its public API for non-VRCX user agents. Its
-            // endpoint is still a normal VRCX provider once the client identifies
-            // itself the same way VRCX does.
-            if (string.Equals(name, "AvatarRecovery", StringComparison.OrdinalIgnoreCase))
+            // WorldBalancer and AvatarRecovery only serve VRCX-protocol clients: a
+            // product-only agent gets a Cloudflare 403 page from the first and a JSON
+            // "User-Agent is banned" from the second (measured 2026-11-30).
+            if (string.Equals(name, "AvatarRecovery", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "WorldBalancer", StringComparison.OrdinalIgnoreCase))
             {
-                request.Headers.TryAddWithoutValidation("User-Agent", "VRCX/2025.10.1");
+                request.Headers.TryAddWithoutValidation("User-Agent", VrcxProviderUserAgent);
             }
             else if (string.Equals(name, "avtrDB", StringComparison.OrdinalIgnoreCase))
             {
@@ -3382,8 +3424,8 @@ public sealed class VrcApiClient : IDisposable
     /// Latest public avatars from AviSeek's catalogue feed: "every listed avatar,
     /// paginated", sorted recent. It is the one public index that still serves a
     /// paged browse list, which is why the browse tab reads from it instead of
-    /// avtr.icu (its API now answers an empty object to clients) and VRCNDb (a bot
-    /// challenge answers every request).
+    /// avtr.icu (which throttles a client that asks too often) and VRCNDb (whose own
+    /// search route is signed for VRCNext, so it is read through its VRCX route).
     /// </summary>
     public async Task<List<Avatar>> GetAviSeekRecentAsync(
         int limit = 50,

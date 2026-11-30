@@ -129,12 +129,39 @@ file inline and never freed it.
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
 
+### What 1.0.212 changed
+
+- **The three indexes that answered 403 answer again: the challenge was a client check, not an
+  outage.** VRCNDb, AvatarRecovery and WorldBalancer sit behind Cloudflare rules that want the VRCX
+  client identity. None of them is broken, and none was removed. Measured with live requests on
+  2026-11-30, each answers once the request matches that protocol.
+- **VRCNDb's signed route is not for us; its VRCX route is.** `/api/search.php` needs `X-VRCN-Ts`,
+  `X-VRCN-Nonce` and `X-VRCN-Sig` = HMAC-SHA256 of the method, path and agent with a key compiled
+  into VRCNext, so it cannot be reproduced legitimately. `db.vrcnext.com/api/vrcx?search=&n=`
+  answers the same records as a bare array with no signing. It has no page counter (`page` and
+  `offset` are ignored), so a later page widens `n` and drops the rows the earlier pages already
+  returned; `MaxVrcndbRows` caps the window. The old `{results:[...]}` shape is still accepted, so
+  a change either way still reads.
+- **AvatarRecovery bans an old VRCX, not the app.** `VRCX/2025.10.1` gets a JSON "This User-Agent is
+  banned from accessing the API"; a current token gets `200` with rows. WorldBalancer wants only a
+  token in the agent (`VRCX-ID` and `Referer` are not needed) but answers a product-only agent with
+  the Cloudflare 403 page. Both now receive `VrcxProviderUserAgent`.
+- **One constant carries the VRCX identity.** `VrcxProtocolToken` (`VRCX/2025.11.1`) forms
+  `KawaiiVrc/<version> (VRCX/2025.11.1)`, so the app still names itself. Bump the token when a
+  provider starts refusing it; **do not drop the token** to make a request "cleaner", and do not
+  send it to indexes that never needed it (PAW and the rest keep the client's own agent).
+- **.NET cannot parse that agent into a product token.** It keeps the value as a raw header (the
+  typed `UserAgent` readback hides it and `HttpRequestHeaders.ToString()` omits it), so
+  `WireProbeTests` sends a real loopback request and checks the bytes that go out, and
+  `TheIndexesWithAnEdgeRuleAreAskedTheWayItAccepts` pins the path, query and identity per provider.
+  Do not "simplify" the agent string to satisfy a readback assertion.
+
 ### What 1.0.211 changed
 
 - **Avatar Search fills again, because it stopped flooding the index.** The browse feed asked
   avtr.icu's `/latest` and VRCNDb, and neither answers any more: avtr.icu replies `429` and then an
-  empty `{}` once it decides a client is too busy, and VRCNDb's `db.vrcnext.com` sits behind a
-  Cloudflare challenge (`403 Just a moment...`, with browser headers too). Browsing reads AviSeek's
+  empty `{}` once it decides a client is too busy, and VRCNDb's signed route refuses everyone who
+  is not VRCNext (`403`; 1.0.212 reads its VRCX route instead). Browsing reads AviSeek's
   catalogue now (`/api/avatars/all?sort=recent&limit&offset`, about 592k avatars, verified at 50
   rows a page), and the status line names AviSeek instead of the two failing feeds. **Do not put
   the browse back on avtr.icu alone:** it is alive, and a single request to it works, but it
