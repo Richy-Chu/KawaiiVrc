@@ -1275,6 +1275,40 @@ public class AvatarViewModelBrowseTests
     }
 
     [Fact]
+    public async Task ThePictureResolverAsksEachIndexWithItsOwnIdentity()
+    {
+        // Measured 2026-11-30: on ?fileId=, avtrDB answers 403 "Please add proper contact
+        // information" to the app's default agent and AvatarRecovery/WorldBalancer answer
+        // the Cloudflare page without the VRCX token. The resolver returns null on any
+        // refusal, so this was invisible: avtr.icu and NSVR answered and the picture
+        // appeared, while the fastest index contributed nothing.
+        var handler = new CapturingIndexHandler();
+        TestHooks.UseCommunityHandler(handler);
+        try
+        {
+            var api = new VrcApiClient();
+            await api.ResolveCommunityAvatarByImageAsync(
+                "https://api.vrchat.cloud/api/1/file/file_cd87d0a0-58ca-4b56-b4f7-82c439a445b9/1/file");
+
+            var avtrdb = Assert.Single(handler.Requests.Where(
+                r => r.Host == "api.avtrdb.com" && r.Query.Contains("fileId=")));
+            Assert.Contains("github.com/Richy-Chu/KawaiiVrc", avtrdb.UserAgent);
+
+            var recovery = Assert.Single(handler.Requests.Where(
+                r => r.Host == "api.avatarrecovery.com" && r.Query.Contains("fileId=")));
+            Assert.Contains(VrcApiClient.VrcxProtocolToken, recovery.UserAgent);
+
+            var balancer = Assert.Single(handler.Requests.Where(
+                r => r.Host.Contains("worldbalancer") && r.Query.Contains("fileId=")));
+            Assert.Contains(VrcApiClient.VrcxProtocolToken, balancer.UserAgent);
+        }
+        finally
+        {
+            TestHooks.UseCommunityHandler(null);
+        }
+    }
+
+    [Fact]
     public async Task TheIndexesWithAnEdgeRuleAreAskedTheWayItAccepts()
     {
         // Measured 2026-11-30: WorldBalancer and AvatarRecovery answer 403 to a

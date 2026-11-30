@@ -129,6 +129,31 @@ file inline and never freed it.
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
 
+### What 1.0.213 changed
+
+- **The picture resolver was refused by three indexes and nothing showed it.** Every index was
+  probed live on 2026-11-30 for search, `?authorId=` and `?fileId=`. Nine answer, but
+  `ResolveCommunityAvatarByImageAsync` asked `?fileId=` with the client's default agent, so avtrDB
+  answered `403 Please add proper contact information` and AvatarRecovery and WorldBalancer answered
+  the Cloudflare 403 page. The method returns null on a refusal and avtr.icu/NSVR answered, so the
+  picture still appeared - the fastest index had quietly stopped contributing.
+- **One place applies the identity.** `ApplyProviderIdentity(request, name)` is now the only mapping
+  (VRCX token for AvatarRecovery, WorldBalancer and VRCNDb; the repository URL for avtrDB) and every
+  provider path calls it: search, author, `?fileId=` and VRCNDb. **Do not inline a user agent in a
+  provider request** - a missing call is invisible, because a null result reads as "this index has no
+  such avatar".
+- **Checked and healthy - do not "fix" these.** avtrDB, VRCDB, AviSeek, PAW, NSVR, avtr.zip and
+  avtr.icu answer search with valid `avtr_` ids, names and pictures; every provider's `?authorId=`
+  rows carry the requested author id; NSVR and avtr.icu answer `?fileId=`; avtr.icu `/resolve` still
+  needs the `QUERY` method (`POST` is 404); AviSeek's browse feed reports 593,881 avatars.
+- **Provider behaviour that is not ours to fix.** VRCDB ignores `n`/`limit`/`pageSize`/`take` and
+  always returns 1000 rows (about 425 KB), so `MaxProviderBytes` truncates and repairs it; AviSeek's
+  search rows usually carry an empty `authorId` while its `?authorId=` lookup fills them; avtr.zip
+  and avtr.icu answer `429` to a burst (the avtr.icu cooldown covers that one); AviSeek returned one
+  transient `502` on an author lookup and answered on retry.
+- **Tests: 1394.** `ThePictureResolverAsksEachIndexWithItsOwnIdentity` pins the resolver's identity
+  per index and fails on the 1.0.212 code (the avtrDB request carried the contact agent).
+
 ### What 1.0.212 changed
 
 - **The three indexes that answered 403 answer again: the challenge was a client check, not an

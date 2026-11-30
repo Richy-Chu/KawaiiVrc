@@ -2527,6 +2527,7 @@ public sealed class VrcApiClient : IDisposable
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
             request.Headers.TryAddWithoutValidation("Referer", "https://vrcx.app");
+            ApplyProviderIdentity(request, name);
             using var response = await CommunityHttpForThisClient.SendAsync(request, cancellationToken);
             if (!response.IsSuccessStatusCode)
             {
@@ -3025,7 +3026,7 @@ public sealed class VrcApiClient : IDisposable
             using var request = new HttpRequestMessage(
                 HttpMethod.Get,
                 $"https://db.vrcnext.com/api/vrcx?search={Uri.EscapeDataString(query.Trim())}&n={window}");
-            request.Headers.TryAddWithoutValidation("User-Agent", VrcxProviderUserAgent);
+            ApplyProviderIdentity(request, "VRCNDb");
             using var response = await CommunityHttpForThisClient.SendAsync(request, cancellationToken);
             if (!response.IsSuccessStatusCode)
             {
@@ -3288,6 +3289,30 @@ public sealed class VrcApiClient : IDisposable
         return root == '[' ? head + "]" : head + "]}";
     }
 
+    /// <summary>
+    /// Gives a request the identity its index accepts: the VRCX protocol token for
+    /// WorldBalancer, AvatarRecovery and VRCNDb (a product-only agent gets a Cloudflare
+    /// 403 page or a JSON "User-Agent is banned"), and the project repository for avtrDB
+    /// (whose validator refuses the usual contact address and answers "Please add proper
+    /// contact information"). **Every path that talks to a provider must call this.** A
+    /// forgotten call does not look like a 403 - the resolver returns null and the other
+    /// indexes answer - so it reads as an index that simply had nothing, which is how the
+    /// ?fileId= path lost avtrDB, AvatarRecovery and WorldBalancer without any symptom.
+    /// </summary>
+    internal static void ApplyProviderIdentity(HttpRequestMessage request, string name)
+    {
+        if (string.Equals(name, "AvatarRecovery", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(name, "WorldBalancer", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(name, "VRCNDb", StringComparison.OrdinalIgnoreCase))
+        {
+            request.Headers.TryAddWithoutValidation("User-Agent", VrcxProviderUserAgent);
+        }
+        else if (string.Equals(name, "avtrDB", StringComparison.OrdinalIgnoreCase))
+        {
+            request.Headers.TryAddWithoutValidation("User-Agent", RepositoryUserAgent);
+        }
+    }
+
     internal async Task<List<Avatar>> FetchVrcxProviderAsync(
         string name,
         string url,
@@ -3299,18 +3324,7 @@ public sealed class VrcApiClient : IDisposable
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
             request.Headers.TryAddWithoutValidation("Referer", "https://vrcx.app");
-            // WorldBalancer and AvatarRecovery only serve VRCX-protocol clients: a
-            // product-only agent gets a Cloudflare 403 page from the first and a JSON
-            // "User-Agent is banned" from the second (measured 2026-11-30).
-            if (string.Equals(name, "AvatarRecovery", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(name, "WorldBalancer", StringComparison.OrdinalIgnoreCase))
-            {
-                request.Headers.TryAddWithoutValidation("User-Agent", VrcxProviderUserAgent);
-            }
-            else if (string.Equals(name, "avtrDB", StringComparison.OrdinalIgnoreCase))
-            {
-                request.Headers.TryAddWithoutValidation("User-Agent", RepositoryUserAgent);
-            }
+            ApplyProviderIdentity(request, name);
 
             using var response = await CommunityHttpForThisClient.SendAsync(request, cancellationToken);
             if (!response.IsSuccessStatusCode)
