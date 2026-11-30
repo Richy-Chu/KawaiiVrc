@@ -6,13 +6,13 @@ KawaiiVrc is a WPF app (`VrcCompanion/`, net8.0-windows10.0.19041.0) with its xu
     dotnet build VrcCompanion.Tests/VrcCompanion.Tests.csproj -c Release -v q --nologo
     dotnet test VrcCompanion.Tests/VrcCompanion.Tests.csproj -c Release --no-build --nologo
 
-A full run is 1372 tests and takes about 7 minutes. CI builds with SDK 8, while a
+A full run is 1384 tests and takes about 7 minutes. CI builds with SDK 8, while a
 newer SDK may be the local default: to check SDK 8 compatibility, write a `global.json` with
 `{"sdk":{"version":"8.0.427","rollForward":"latestPatch"}}`, build, then delete it.
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.206**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.207**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -128,6 +128,33 @@ file inline and never freed it.
 
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
+
+### What 1.0.207 changed
+
+- **The Social page fills in what the log cannot carry.** Every row it builds comes from an
+  `InstanceHistoryEntry`, and the log records a user id and a world id - not a picture or a world
+  name - so "Who you play with", the sessions list and the session popup drew a letter for everyone
+  but the reader. `SocialViewModel.PersonImageLookup` now answers a picture per user;
+  `MainViewModel.InitializeDesktopFeatures` wires it to
+  `ImageUrlHelper.PersonThumbnailUrl(await _api.GetUserAsync(id))`, the same /users read the Activity
+  and Recent Players pages use (friends and non-friends alike), and `HydratePeopleAsync` applies it
+  to `People`, `SessionPeople` and to the sessions list. A null answer is real - the row keeps its
+  initial. `PersonImage(userId, stored)` puts a resolved picture on rows built later, so a refresh
+  does not flick back to letters. **Do not add a second /users call path on this page.**
+- **A visited world gets its name and thumbnail from `/worlds/{id}`.** `WorldLookup`
+  (`_api.GetWorldAsync`) plus `WorldResolved` (`InstanceHistoryStore.UpdateLocationWorld`) resolve the
+  top-worlds rows and the open session's header, then write the name back to every stored location
+  for that world id. The write is why the rest of the app sees the name too: `BuildMediaHistory`,
+  Recent Players and the Media page all read the same `gamelog_location` rows.
+- **The name starts at the log.** `InstanceHistoryLogImporter` now reads
+  `[Behaviour] Entering Room: <name>` and attaches it to the session opened by the preceding
+  `Joining` line - the only place a run recorded while the app was closed ever had the name.
+  `InstanceHistoryStore.Merge` -> `UpsertLocation` fills an empty `world_name`, so sessions already
+  stored as "Unknown world" are named on the next launch from the same logs, with no API call.
+- **Tests: 1384.** `SocialPageHydrationTests` pins the picture fill (list and popup), the world
+  naming (list and popup, plus the store write) and that a VRChat refusal keeps the initial and the
+  recorded id; `InstanceHistoryTests` pins the `Entering Room` name and that one resolved world names
+  every stored visit to it.
 
 ### What 1.0.206 changed
 

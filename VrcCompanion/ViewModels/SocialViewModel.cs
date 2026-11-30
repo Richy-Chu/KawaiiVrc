@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Net.Http;
 using System.Windows;
 using VrcCompanion.Models;
 using VrcCompanion.Services;
@@ -84,6 +85,13 @@ public sealed class SocialViewModel : ViewModelBase
     private string _worldText = "0";
     private string _peopleText = "0";
 
+    private const string UnknownWorld = "Unknown world";
+
+    /// <summary>Pictures and names the log could not carry, remembered for this page's lifetime.</summary>
+    private readonly Dictionary<string, string> _personImages = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, VrcWorld> _resolvedWorlds = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim _hydrateGate = new(3, 3);
+
     /// <summary>Raised when a session row should open its world through the shell.</summary>
     public event Action<string>? OpenSessionWorldRequested;
 
@@ -151,7 +159,7 @@ public sealed class SocialViewModel : ViewModelBase
                         person.UserId,
                         person.DisplayName,
                         Initial(person.DisplayName),
-                        person.AvatarUrl,
+                        PersonImage(person.UserId, person.AvatarUrl),
                         FormatDuration(person.Duration),
                         person.IsSelf))
                     .ToList();
@@ -219,6 +227,18 @@ public sealed class SocialViewModel : ViewModelBase
         foreach (var person in row.Participants)
         {
             SessionPeople.Add(person);
+        }
+
+        // The popup is where a row's letter is noticed most: the same /users reads the
+        // Recent Players page uses fill it, and the world is named from its id.
+        _ = HydratePeopleAsync(SessionPeople
+            .Where(person => person.AvatarUrl.Length == 0 && !string.IsNullOrWhiteSpace(person.UserId))
+            .Select(person => person.UserId)
+            .Distinct(StringComparer.Ordinal)
+            .ToList());
+        if (row.WorldName == UnknownWorld && !string.IsNullOrWhiteSpace(row.WorldId))
+        {
+            _ = HydrateWorldsAsync(new[] { row.WorldId });
         }
 
         OnPropertyChanged(nameof(CurrentSession));
@@ -408,6 +428,18 @@ public sealed class SocialViewModel : ViewModelBase
     /// <summary>The signed-in account, so its own row can be labelled "(you)".</summary>
     public string SelfUserId { get; set; } = string.Empty;
 
+    /// <summary>
+    /// The account's picture for a row the log could not name. A null answer is real: VRChat
+    /// has no picture to give, and the row keeps its initial.
+    /// </summary>
+    public Func<string, Task<string?>>? PersonImageLookup { get; set; }
+
+    /// <summary>Reads the world record behind a stored world id, so a nameless row stops saying Unknown world.</summary>
+    public Func<string, Task<VrcWorld?>>? WorldLookup { get; set; }
+
+    /// <summary>Hands a resolved world to the history store, so every page reading it gets the name.</summary>
+    public Action<VrcWorld>? WorldResolved { get; set; }
+
     /// <summary>Only the visible section refreshes, so a background tab costs nothing.</summary>
     public void SetActive(bool active)
     {
@@ -481,7 +513,7 @@ public sealed class SocialViewModel : ViewModelBase
                 person.UserId,
                 person.DisplayName,
                 Initial(person.DisplayName),
-                person.AvatarUrl,
+                PersonImage(person.UserId, person.AvatarUrl),
                 FormatDuration(person.Duration),
                 person.Sessions == 1 ? "1 session" : $"{person.Sessions} sessions",
                 Bar(person.Duration, summary.People.Count > 0 ? summary.People[0].Duration : TimeSpan.Zero),
@@ -491,10 +523,18 @@ public sealed class SocialViewModel : ViewModelBase
         Worlds.Clear();
         foreach (var world in summary.Worlds)
         {
+            // A world resolved after the last build is used here too, so the row does not
+            // flick back to Unknown world while the store catches up.
+            var named = world.WorldName == UnknownWorld &&
+                        _resolvedWorlds.TryGetValue(world.WorldId, out var resolved)
+                ? resolved
+                : null;
             Worlds.Add(new SocialWorldRow(
                 world.WorldId,
-                world.WorldName,
-                world.ThumbnailUrl,
+                named?.Name ?? world.WorldName,
+                world.ThumbnailUrl.Length > 0
+                    ? world.ThumbnailUrl
+                    : ImageUrlHelper.PickWorldThumbnailUrl(named?.ThumbnailImageUrl, named?.ImageUrl) ?? string.Empty,
                 FormatDuration(world.Duration),
                 world.Visits == 1 ? "1 visit" : $"{world.Visits} visits",
                 Bar(world.Duration, summary.Worlds.Count > 0 ? summary.Worlds[0].Duration : TimeSpan.Zero)));
@@ -524,6 +564,169 @@ public sealed class SocialViewModel : ViewModelBase
         OnPropertyChanged(nameof(HasNoData));
         OnPropertyChanged(nameof(HasPeople));
         OnPropertyChanged(nameof(HasWorlds));
+        Hydrate();
+    }
+
+    /// <summary>
+    /// Asks VRChat for the two things a row built from the log can only have an id for: the
+    /// account's picture, and the world's name. This is the same /users and /worlds read the
+    /// Recent Players page already does, so a stranger is not left as a letter or "Unknown world".
+    /// </summary>
+    private void Hydrate()
+    {
+        _ = HydratePeopleAsync(People
+            .Where(row => row.AvatarUrl.Length == 0 && !string.IsNullOrWhiteSpace(row.UserId))
+            .Select(row => row.UserId)
+            .Distinct(StringComparer.Ordinal)
+            .ToList());
+        _ = HydrateWorldsAsync(Worlds
+            .Where(row => row.Name == UnknownWorld && !string.IsNullOrWhiteSpace(row.WorldId))
+            .Select(row => row.WorldId)
+            .Distinct(StringComparer.Ordinal)
+            .Take(12)
+            .ToList());
+    }
+
+    internal async Task HydratePeopleAsync(IReadOnlyList<string> userIds)
+    {
+        var lookup = PersonImageLookup;
+        if (lookup is null)
+        {
+            return;
+        }
+
+        foreach (var userId in userIds)
+        {
+            if (_personImages.ContainsKey(userId))
+            {
+                continue;
+            }
+
+            await _hydrateGate.WaitAsync().ConfigureAwait(true);
+            try
+            {
+                var url = await lookup(userId).ConfigureAwait(true);
+                if (!string.IsNullOrWhiteSpace(url))
+                {
+                    ApplyPersonImage(userId, url);
+                }
+            }
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidOperationException or ObjectDisposedException)
+            {
+                // The initial is still a usable row when VRChat will not answer for a user.
+            }
+            finally
+            {
+                _hydrateGate.Release();
+            }
+        }
+    }
+
+    internal async Task HydrateWorldsAsync(IReadOnlyList<string> worldIds)
+    {
+        var lookup = WorldLookup;
+        if (lookup is null)
+        {
+            return;
+        }
+
+        foreach (var worldId in worldIds)
+        {
+            if (_resolvedWorlds.ContainsKey(worldId))
+            {
+                continue;
+            }
+
+            await _hydrateGate.WaitAsync().ConfigureAwait(true);
+            try
+            {
+                var world = await lookup(worldId).ConfigureAwait(true);
+                if (world is null || string.IsNullOrWhiteSpace(world.Name))
+                {
+                    continue;
+                }
+
+                _resolvedWorlds[worldId] = world;
+                WorldResolved?.Invoke(world);
+                ApplyWorld(world);
+            }
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidOperationException or ObjectDisposedException)
+            {
+                // The recorded id still opens from the row, so a refusal costs only the name.
+            }
+            finally
+            {
+                _hydrateGate.Release();
+            }
+        }
+    }
+
+    private void ApplyPersonImage(string userId, string url)
+    {
+        _personImages[userId] = url;
+        ReplaceRows(People, row => row.UserId, userId, row => row with { AvatarUrl = url });
+        ReplaceRows(SessionPeople, row => row.UserId, userId, row => row with { AvatarUrl = url });
+    }
+
+    private void ApplyWorld(VrcWorld world)
+    {
+        var thumbnail = ImageUrlHelper.PickWorldThumbnailUrl(world.ThumbnailImageUrl, world.ImageUrl) ?? string.Empty;
+        ReplaceRows(Worlds, row => row.WorldId, world.Id, row => row with
+        {
+            Name = world.Name,
+            ThumbnailUrl = row.ThumbnailUrl.Length > 0 ? row.ThumbnailUrl : thumbnail
+        });
+
+        for (var index = 0; index < _sessionRows.Count; index++)
+        {
+            if (string.Equals(_sessionRows[index].WorldId, world.Id, StringComparison.Ordinal))
+            {
+                _sessionRows[index] = NameSession(_sessionRows[index], world, thumbnail);
+            }
+        }
+
+        for (var index = 0; index < Sessions.Count; index++)
+        {
+            if (string.Equals(Sessions[index].WorldId, world.Id, StringComparison.Ordinal))
+            {
+                Sessions[index] = NameSession(Sessions[index], world, thumbnail);
+            }
+        }
+
+        if (_currentSession is { } current &&
+            string.Equals(current.WorldId, world.Id, StringComparison.Ordinal))
+        {
+            _currentSession = NameSession(current, world, thumbnail);
+            OnPropertyChanged(nameof(SessionWorldName));
+            OnPropertyChanged(nameof(SessionWorldThumbnailUrl));
+        }
+    }
+
+    private static SocialSessionRow NameSession(SocialSessionRow row, VrcWorld world, string thumbnail)
+        => row.WorldName != UnknownWorld
+            ? row
+            : row with
+            {
+                WorldName = world.Name,
+                WorldThumbnailUrl = row.WorldThumbnailUrl.Length > 0 ? row.WorldThumbnailUrl : thumbnail
+            };
+
+    private string PersonImage(string userId, string stored)
+        => stored.Length > 0
+            ? stored
+            : !string.IsNullOrWhiteSpace(userId) && _personImages.TryGetValue(userId, out var cached)
+                ? cached
+                : string.Empty;
+
+    private static void ReplaceRows<T>(ObservableCollection<T> rows, Func<T, string> id, string match, Func<T, T> update)
+    {
+        for (var index = 0; index < rows.Count; index++)
+        {
+            if (string.Equals(id(rows[index]), match, StringComparison.Ordinal))
+            {
+                rows[index] = update(rows[index]);
+            }
+        }
     }
 
     private static double Bar(TimeSpan value, TimeSpan maximum)

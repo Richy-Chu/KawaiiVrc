@@ -89,6 +89,60 @@ public sealed class InstanceHistoryTests : IDisposable
     }
 
     [Fact]
+    public void TheRoomLineNamesTheWorldTheJoinOnlyCarriedAnIdFor()
+    {
+        // A run recorded while KawaiiVrc was closed has only the log: the join line names an
+        // id, and the room line a second later is the only place the world's name appears.
+        var log = Path.Combine(_directory, "output_log_2026-11-15.txt");
+        File.WriteAllText(log, string.Join('\n', new[]
+        {
+            $"2026.11.15 09:00:00 Log - [Behaviour] Joining {LocationA}",
+            "2026.11.15 09:00:01 Log - [Behaviour] Entering Room: The Great Pug",
+            $"2026.11.15 09:00:02 Log - [Behaviour] OnPlayerJoined Me ({Me})",
+            "2026.11.15 09:05:00 Log - [Behaviour] OnLeftRoom",
+            string.Empty
+        }));
+
+        var entry = Assert.Single(new InstanceHistoryLogImporter().Import(Me, "Me", _directory));
+
+        Assert.Equal("The Great Pug", entry.WorldName);
+        Assert.Equal(WorldA, entry.WorldId);
+    }
+
+    [Fact]
+    public void OneResolvedWorldNamesEveryStoredVisitToIt()
+    {
+        var store = new InstanceHistoryStore(Path.Combine(_directory, "history.json"));
+        var start = DateTimeOffset.Now.AddHours(-3);
+        InstanceHistoryEntry Visit(string location, DateTimeOffset joined) => new()
+        {
+            Id = InstanceHistoryStore.StableId(Me, location, joined),
+            AccountUserId = Me,
+            Location = location,
+            WorldId = WorldA,
+            JoinedAt = joined,
+            LeftAt = joined.AddMinutes(30),
+            LastSeenAt = joined.AddMinutes(30)
+        };
+
+        store.Merge(new[]
+        {
+            Visit(LocationA, start),
+            Visit(WorldA + ":55555~region(us)", start.AddHours(1))
+        });
+        Assert.All(store.ForAccount(Me), entry => Assert.Equal(string.Empty, entry.WorldName));
+
+        var changed = store.UpdateLocationWorld(
+            WorldA, "Sauna", "https://example.test/sauna.png", "Kawaii");
+
+        Assert.Equal(2, changed);
+        var rows = store.ForAccount(Me).OrderBy(entry => entry.JoinedAt).ToList();
+        Assert.All(rows, entry => Assert.Equal("Sauna", entry.WorldName));
+        Assert.All(rows, entry => Assert.Equal("Kawaii", entry.WorldAuthorName));
+        Assert.All(rows, entry => Assert.Contains("sauna", entry.WorldThumbnailUrl, StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void RecorderTracksJoinsLeavesAndWorldChanges()
     {
         var store = new InstanceHistoryStore(Path.Combine(_directory, "history.json"));

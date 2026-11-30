@@ -23,6 +23,13 @@ public sealed class InstanceHistoryLogImporter
         @"\[Behaviour\] Joining (?<location>wrld_[^\s]+)",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
+    // The join line carries only an id. VRChat prints the world's name on its own line a
+    // moment later, and that is the only place a run that was recorded while the app was
+    // closed ever had it - without this every such session is "Unknown world".
+    private static readonly Regex EnteringRoom = new(
+        @"\[Behaviour\] Entering Room: (?<name>.+?)\s*$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
     private static readonly Regex Joined = new(
         @"\[Behaviour\] OnPlayerJoined (?<name>.+?)(?: \((?<id>usr_[0-9a-fA-F-]{36})\))?\s*$",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
@@ -141,6 +148,13 @@ public sealed class InstanceHistoryLogImporter
 
             if (session is null)
             {
+                continue;
+            }
+
+            var room = EnteringRoom.Match(line);
+            if (room.Success)
+            {
+                session.Entry.WorldName = room.Groups["name"].Value.Trim();
                 continue;
             }
 

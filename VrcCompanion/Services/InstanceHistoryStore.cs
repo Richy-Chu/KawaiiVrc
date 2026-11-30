@@ -747,6 +747,48 @@ public sealed class InstanceHistoryStore
         }
     }
 
+    /// <summary>
+    /// Names a world across every stored location that visited it. The log records a world id,
+    /// so one resolved record fills every session saved without a name - including ones recorded
+    /// while VRChat was unreachable - instead of leaving each of them as "Unknown world".
+    /// </summary>
+    public int UpdateLocationWorld(string worldId, string worldName, string thumbnailUrl, string authorName = "")
+    {
+        if (string.IsNullOrWhiteSpace(worldId) || string.IsNullOrWhiteSpace(worldName))
+        {
+            return 0;
+        }
+
+        lock (_gate)
+        {
+            EnsureInitialized();
+            using var connection = OpenConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                UPDATE gamelog_location
+                SET world_name = $name,
+                    thumbnail_url = CASE WHEN $thumbnail <> '' THEN $thumbnail ELSE thumbnail_url END,
+                    author_name = CASE WHEN $author <> '' THEN $author ELSE author_name END,
+                    last_updated_at = $updated
+                WHERE world_id = $worldId
+                """;
+            command.Parameters.AddWithValue("$name", worldName.Trim());
+            command.Parameters.AddWithValue("$thumbnail", thumbnailUrl ?? string.Empty);
+            command.Parameters.AddWithValue("$author", authorName ?? string.Empty);
+            command.Parameters.AddWithValue("$updated", ToStorage(DateTimeOffset.Now));
+            command.Parameters.AddWithValue("$worldId", worldId.Trim());
+            var changed = command.ExecuteNonQuery();
+            if (changed > 0)
+            {
+                _locationVersion++;
+                BumpRevision();
+                InvalidateCache();
+            }
+
+            return changed;
+        }
+    }
+
     internal static InstanceHistoryEntry? NewFromLog(
         string accountUserId,
         string location,

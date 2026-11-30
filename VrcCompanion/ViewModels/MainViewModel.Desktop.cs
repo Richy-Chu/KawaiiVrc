@@ -96,6 +96,18 @@ public sealed partial class MainViewModel
             () => _settings.SocialRangeDays);
         _social.SelfUserId = CurrentUser?.Id ?? string.Empty;
         _social.OpenSessionWorldRequested += worldId => _ = OpenContinuityWorldAsync(worldId);
+
+        // A row the log only knew an id for gets its picture and its world name from VRChat,
+        // through the same reads the Recent Players page uses. A world that resolves is written
+        // back to the history, so the name is not looked up again on the next refresh.
+        _social.PersonImageLookup = async userId =>
+            ImageUrlHelper.PersonThumbnailUrl(await _api.GetUserAsync(userId).ConfigureAwait(true));
+        _social.WorldLookup = worldId => _api.GetWorldAsync(worldId);
+        _social.WorldResolved = world => _instanceHistoryStore.UpdateLocationWorld(
+            world.Id,
+            world.Name,
+            ImageUrlHelper.PickWorldThumbnailUrl(world.ThumbnailImageUrl, world.ImageUrl) ?? string.Empty,
+            world.AuthorName);
         _pinnedWorlds.HasPinned = _settings.PinnedWorldIds.Count > 0;
         _pinnedWorlds.JoinRequested += item => _ = JoinPinnedWorldAsync(item);
         _pinnedWorlds.OpenRequested += item => OpenPinnedWorld(item);
