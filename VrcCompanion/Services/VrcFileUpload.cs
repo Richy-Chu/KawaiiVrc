@@ -433,6 +433,76 @@ public static class VrcFileUpload
         return IsPcPlatform(fallback) || IsAndroidPlatform(fallback) ? fallback : PcPlatform;
     }
 
+    /// <summary>
+    /// The files one upload sends and the platform its record is created as. A save writes the
+    /// PC and Quest builds side by side ("Name (PC) - Author.vrca" / "Name (Quest) - ..."), so
+    /// choosing either one is choosing that avatar: the pair goes up as one avatar on both
+    /// platforms, with the PC file primary because it is the record's main asset. Two uploads
+    /// would leave two half-platform copies with the same name.
+    /// </summary>
+    public static (string Bundle, string? QuestBundle, string Platform) PairBundlePlatforms(
+        string bundle,
+        string? questBundle,
+        string platform,
+        string fallbackPlatform = PcPlatform)
+    {
+        var primary = IsPcPlatform(platform) || IsAndroidPlatform(platform)
+            ? platform
+            : PlatformForBundleFile(bundle, fallbackPlatform);
+
+        // A Quest primary cannot also carry a second Quest bundle, and a file is never its own
+        // companion.
+        if (IsAndroidPlatform(primary) ||
+            string.IsNullOrWhiteSpace(questBundle) ||
+            string.Equals(questBundle, bundle, StringComparison.OrdinalIgnoreCase))
+        {
+            questBundle = null;
+        }
+
+        if (questBundle is null)
+        {
+            var companion = AvatarBundleExport.CompanionBundlePath(bundle);
+            if (companion is not null &&
+                File.Exists(companion) &&
+                new FileInfo(companion).Length > 0)
+            {
+                if (IsAndroidPlatform(primary))
+                {
+                    questBundle = bundle;
+                    bundle = companion;
+                    primary = PcPlatform;
+                }
+                else
+                {
+                    questBundle = companion;
+                }
+            }
+        }
+
+        return (bundle, questBundle, primary);
+    }
+
+    /// <summary>
+    /// What a refused upload says, in one place: a restore and a publish both print this, so
+    /// one status is not explained two different ways. VRChat's own text is kept for a 403,
+    /// because the same status also means a storage signature refusal and an account refusal;
+    /// a guess about the account would hide the real answer.
+    /// </summary>
+    public static string UploadFailureText(Exception exception)
+    {
+        return exception switch
+        {
+            VrcApiException { StatusCode: 401 } =>
+                "The session expired. Sign in again as the account that should get this avatar.",
+            VrcApiException { StatusCode: 403 } refused =>
+                $"VRChat refused this upload (403): {refused.Message}",
+            VrcApiException { StatusCode: 429 } =>
+                "VRChat is throttling uploads. Wait a minute and try again.",
+            VrcApiException refused => $"Upload failed ({refused.StatusCode}): {refused.Message}",
+            _ => "Upload failed: " + exception.Message
+        };
+    }
+
     /// <summary>Whether text has the shape of a Unity editor version, e.g. 2019.4.31f1.</summary>
     private static bool LooksLikeUnityVersion(string? text)
     {

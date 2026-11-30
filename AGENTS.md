@@ -12,7 +12,7 @@ newer SDK may be the local default: to check SDK 8 compatibility, write a `globa
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.205**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.206**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -128,6 +128,39 @@ file inline and never freed it.
 
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
+
+### What 1.0.206 changed
+
+- **A chosen .vrca can be published without a saved backup.** Every restore step needed a saved
+  avatar for its name and picture, so a bundle from a Unity project or another computer had nowhere
+  to go: `UploadBundleAsAvatarAsync` returns when no entry is selected. The helper's new
+  "Publish a .vrca with no backup" card (`ChoosePublishBundleCommand`,
+  `ChoosePublishBundlePictureCommand`, `PublishBundleCommand`, `CancelPublishBundleCommand`) asks for
+  the file, the name, the picture and PC/Quest itself, then calls the same
+  `UploadAvatarBundleAsync`; nothing on that path reads `ReuploadSource`, `CurrentReupload` or a
+  backup index. **Keep the card independent of the restore steps:** it is the only path for a file
+  that was never backed up here.
+- **The name defaults to the avatar's, not the file's.** `MainViewModel.NameFromBundleFile` drops
+  the extension, the ` (PC)`/` (Quest)` marker and the author from a saved file name
+  ("Neko (PC) - Kawaii.vrca" → "Neko"), and the typed name goes through
+  `VrcFileUpload.SanitizeAvatarName` exactly as a restore's does.
+- **A same-named publish is opt-in, and the id inside the file is shown first.** A name the account
+  already has refuses once unless `PublishBundleAllowDuplicate` is ticked; the file's baked-in
+  avatar id is read on the pool through the existing `AvatarBundleReader` identity cache and shown
+  with the usual warning that VRChat's check can still refuse a copy.
+- **The pair and the failure wording are shared with a restore.** `VrcFileUpload.PairBundlePlatforms`
+  turns a chosen file, an optional saved Quest file, the reader's PC/Quest choice and a fallback into
+  `(bundle, questBundle, platform)`: a pair saved side by side goes up as one PC-primary avatar, a
+  Quest primary never carries a second Quest bundle, and a lone file stays its own platform.
+  `UploadBundleAsAvatarAsync` and `PublishBundleAsAvatarAsync` both call it instead of each keeping a
+  copy; **do not grow a second companion block.** `VrcFileUpload.UploadFailureText` is the one
+  wording for a refused/cancelled upload (401 session, 403 with VRChat's own text, 429 throttle, else
+  `Upload failed (code): message`), used by both paths. Both catches are now one filtered catch, so a
+  new exception type has to be added in one place, not two.
+- **Tests: 1379.** `AvatarBundlePublishTests` covers the suggested name, the platform read from a
+  Quest file name, the picture/sign-in gate, the card in `MainWindow.xaml` (it binds the publish
+  commands and never touches `CurrentReupload`), either half of a saved pair, a lone bundle, and every
+  upload-failure wording.
 
 ### What 1.0.205 changed
 

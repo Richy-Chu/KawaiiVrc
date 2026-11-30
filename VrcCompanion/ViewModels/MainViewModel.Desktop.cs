@@ -197,6 +197,10 @@ public sealed partial class MainViewModel
         ChooseReuploadBundleCommand = Track(new RelayCommand(ChooseReuploadBundle));
         ChooseUbzigCommand = Track(new RelayCommand(ChooseUbzig));
         UploadBundleAsAvatarCommand = Track(new AsyncRelayCommand(UploadBundleAsAvatarAsync, () => CanUploadBundle));
+        ChoosePublishBundleCommand = Track(new RelayCommand(ChoosePublishBundle));
+        ChoosePublishBundlePictureCommand = Track(new RelayCommand(ChoosePublishBundlePicture));
+        PublishBundleCommand = Track(new AsyncRelayCommand(PublishBundleAsAvatarAsync, () => CanPublishBundle));
+        CancelPublishBundleCommand = Track(new RelayCommand(CancelPublishBundle, () => IsPublishUploading));
         SwitchReuploadAccountCommand = Track(new AsyncRelayCommand(
             SwitchReuploadAccountAsync, () => ShowReuploadSignIn && !IsReuploadSwitching));
         UseReuploadAccountCommand = Track(new RelayCommand<ReuploadAccountOption>(
@@ -3330,42 +3334,15 @@ public sealed partial class MainViewModel
 
         var name = RestoreName;
         var imagePath = RestoreImagePath;
-        var bundle = ReuploadBundlePath;
 
-        // The platform is the reader's own choice (PC or Quest), defaulted from the file
-        // name and the slot the bundle was saved in, so a Quest build is not sent as PC.
-        var primaryPlatform = VrcFileUpload.IsPcPlatform(_reuploadBundlePlatform) ||
-                              VrcFileUpload.IsAndroidPlatform(_reuploadBundlePlatform)
-            ? _reuploadBundlePlatform
-            : VrcFileUpload.PlatformForBundleFile(
-                bundle, item.HasBundle ? VrcFileUpload.PcPlatform : VrcFileUpload.AndroidPlatform);
-        var questBundle = VrcFileUpload.IsAndroidPlatform(primaryPlatform) ||
-                          !item.HasQuestBundle ||
-                          string.Equals(item.QuestBundlePath, bundle, StringComparison.OrdinalIgnoreCase)
-            ? null
-            : item.QuestBundlePath;
-
-        // A bundle saved from a card sits beside the other platform's file. Choosing one is
-        // choosing that avatar, so the companion is attached too and VRChat gets one avatar on
-        // both platforms - the same shape a backup entry uploads. The PC file becomes primary
-        // because it is the record's main asset, whichever of the two was clicked.
-        if (questBundle is null)
-        {
-            var companion = AvatarBundleExport.CompanionBundlePath(bundle);
-            if (companion is not null && new FileInfo(companion).Length > 0)
-            {
-                if (VrcFileUpload.IsAndroidPlatform(primaryPlatform))
-                {
-                    questBundle = bundle;
-                    bundle = companion;
-                    primaryPlatform = VrcFileUpload.PcPlatform;
-                }
-                else
-                {
-                    questBundle = companion;
-                }
-            }
-        }
+        // The platform is the reader's own choice (PC or Quest), defaulted from the file name
+        // and the slot the bundle was saved in, and a pair a save wrote side by side goes up as
+        // one avatar on both platforms - the same shape a publish uses.
+        var (bundle, questBundle, primaryPlatform) = VrcFileUpload.PairBundlePlatforms(
+            ReuploadBundlePath,
+            item.HasQuestBundle ? item.QuestBundlePath : null,
+            _reuploadBundlePlatform,
+            item.HasBundle ? VrcFileUpload.PcPlatform : VrcFileUpload.AndroidPlatform);
 
         // A restore pressed twice made two avatars with the same name on the account, which
         // looks like a bug in the app. The backup remembers which accounts this avatar was
@@ -3445,19 +3422,9 @@ public sealed partial class MainViewModel
         {
             ReuploadBundleStatus = "Upload cancelled. Nothing was added to the account.";
         }
-        catch (VrcApiException ex)
+        catch (Exception ex) when (ex is VrcApiException or HttpRequestException or IOException or InvalidOperationException or FileNotFoundException)
         {
-            ReuploadBundleStatus = ex.StatusCode switch
-            {
-                401 => "The session expired. Sign in again as the account that should get this avatar.",
-                403 => $"VRChat refused this upload (403): {ex.Message}",
-                429 => "VRChat is throttling uploads. Wait a minute and try again.",
-                _ => $"Upload failed ({ex.StatusCode}): {ex.Message}"
-            };
-        }
-        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidOperationException or FileNotFoundException)
-        {
-            ReuploadBundleStatus = "Upload failed: " + ex.Message;
+            ReuploadBundleStatus = VrcFileUpload.UploadFailureText(ex);
         }
         finally
         {
@@ -3465,6 +3432,462 @@ public sealed partial class MainViewModel
             _bundleUpload = null;
             IsBundleUploading = false;
         }
+    }
+
+    // ------------------------------- publishing one .vrca with no saved avatar behind it
+    // Every step above starts from a saved avatar, because that is what carries the name and
+    // the picture an avatar record needs. A bundle that came from somewhere else - a Unity
+    // project's build, a file a friend sent - has neither, so it is published from its own
+    // card: the reader types the name and picks the picture, and no backup is read at all.
+
+    private string _publishBundlePath = string.Empty;
+    private string _publishBundleName = string.Empty;
+    private string _publishBundlePicturePath = string.Empty;
+    private string _publishBundlePlatform = VrcFileUpload.PcPlatform;
+    private bool _publishBundlePublic;
+    private bool _publishBundleAllowDuplicate;
+    private bool _isPublishUploading;
+    private string _publishBundleStatus = string.Empty;
+    private string _publishBundleIdentityText = string.Empty;
+    private bool _publishBundleIdentityIsWarning;
+    private CancellationTokenSource? _publishUpload;
+    private CancellationTokenSource? _publishIdentityCheck;
+
+    public string PublishBundlePath
+    {
+        get => _publishBundlePath;
+        private set
+        {
+            if (SetProperty(ref _publishBundlePath, value))
+            {
+                OnPropertyChanged(nameof(HasPublishBundle));
+                OnPropertyChanged(nameof(PublishBundleText));
+                OnPropertyChanged(nameof(PublishBundleSendNameText));
+                OnPropertyChanged(nameof(PublishBundlePlatformText));
+                OnPropertyChanged(nameof(CanPublishBundle));
+                PublishBundleCommand.RaiseCanExecuteChanged();
+                QueuePublishBundleIdentityCheck();
+            }
+        }
+    }
+
+    public bool HasPublishBundle =>
+        !string.IsNullOrWhiteSpace(_publishBundlePath) && File.Exists(_publishBundlePath);
+
+    public string PublishBundleText
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(_publishBundlePath))
+            {
+                return "No .vrca chosen yet.";
+            }
+
+            if (!File.Exists(_publishBundlePath))
+            {
+                return "That bundle file is gone; choose it again.";
+            }
+
+            var info = new FileInfo(_publishBundlePath);
+            return $"{Path.GetFileName(_publishBundlePath)} · {info.Length / (1024d * 1024d):N1} MB";
+        }
+    }
+
+    /// <summary>The name the new avatar is listed with, typed by the reader.</summary>
+    public string PublishBundleName
+    {
+        get => _publishBundleName;
+        set
+        {
+            if (SetProperty(ref _publishBundleName, value))
+            {
+                OnPropertyChanged(nameof(PublishBundleSendNameText));
+            }
+        }
+    }
+
+    /// <summary>The name actually sent, cleaned the same way a restore's name is.</summary>
+    private string PublishBundleSendName =>
+        VrcFileUpload.SanitizeAvatarName(
+            string.IsNullOrWhiteSpace(_publishBundleName)
+                ? NameFromBundleFile(_publishBundlePath)
+                : _publishBundleName);
+
+    public string PublishBundleSendNameText =>
+        string.IsNullOrWhiteSpace(_publishBundleName) && string.IsNullOrWhiteSpace(_publishBundlePath)
+            ? "Choose a .vrca or type a name."
+            : $"Publishes as \"{PublishBundleSendName}\".";
+
+    /// <summary>The picture the avatar is listed with; a record cannot be made without one.</summary>
+    public string PublishBundlePicturePath
+    {
+        get => _publishBundlePicturePath;
+        private set
+        {
+            if (SetProperty(ref _publishBundlePicturePath, value))
+            {
+                OnPropertyChanged(nameof(HasPublishBundlePicture));
+                OnPropertyChanged(nameof(PublishBundlePictureText));
+                OnPropertyChanged(nameof(CanPublishBundle));
+                PublishBundleCommand.RaiseCanExecuteChanged();
+            }
+        }
+    }
+
+    public bool HasPublishBundlePicture =>
+        !string.IsNullOrWhiteSpace(_publishBundlePicturePath) && File.Exists(_publishBundlePicturePath);
+
+    public string PublishBundlePictureText
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(_publishBundlePicturePath))
+            {
+                return "No picture chosen yet; a new avatar needs one.";
+            }
+
+            if (!File.Exists(_publishBundlePicturePath))
+            {
+                return "That picture file is gone; choose it again.";
+            }
+
+            var info = new FileInfo(_publishBundlePicturePath);
+            return $"Picture: {Path.GetFileName(_publishBundlePicturePath)} · {info.Length / (1024d * 1024d):N1} MB";
+        }
+    }
+
+    /// <summary>The format the chosen .vrca is sent as; a file name is only a guess.</summary>
+    public string PublishBundlePlatform
+    {
+        get => _publishBundlePlatform;
+        private set
+        {
+            if (SetProperty(ref _publishBundlePlatform, value))
+            {
+                OnPropertyChanged(nameof(PublishBundleIsPc));
+                OnPropertyChanged(nameof(PublishBundleIsQuest));
+                OnPropertyChanged(nameof(PublishBundlePlatformText));
+            }
+        }
+    }
+
+    public bool PublishBundleIsPc
+    {
+        get => !VrcFileUpload.IsAndroidPlatform(_publishBundlePlatform);
+        set
+        {
+            if (value)
+            {
+                PublishBundlePlatform = VrcFileUpload.PcPlatform;
+            }
+        }
+    }
+
+    public bool PublishBundleIsQuest
+    {
+        get => VrcFileUpload.IsAndroidPlatform(_publishBundlePlatform);
+        set
+        {
+            if (value)
+            {
+                PublishBundlePlatform = VrcFileUpload.AndroidPlatform;
+            }
+        }
+    }
+
+    public string PublishBundlePlatformText
+    {
+        get
+        {
+            // A PC and a Quest build saved side by side are one avatar with two builds, the
+            // same way a restore reads them; sending them as two leaves two half copies.
+            if (HasPublishBundle && AvatarBundleExport.CompanionBundlePath(_publishBundlePath) is not null)
+            {
+                return "Both builds will be published as one avatar: the PC and Quest files saved side by side.";
+            }
+
+            return VrcFileUpload.IsAndroidPlatform(_publishBundlePlatform)
+                ? "Published to VRChat as a Quest (Android) build."
+                : "Published to VRChat as a PC (Windows) build.";
+        }
+    }
+
+    /// <summary>Private by default: nothing has to be listed to be worn.</summary>
+    public bool PublishBundlePublic
+    {
+        get => _publishBundlePublic;
+        set => SetProperty(ref _publishBundlePublic, value);
+    }
+
+    /// <summary>A second avatar with the same name is rarely wanted, so it is opt-in.</summary>
+    public bool PublishBundleAllowDuplicate
+    {
+        get => _publishBundleAllowDuplicate;
+        set => SetProperty(ref _publishBundleAllowDuplicate, value);
+    }
+
+    public bool IsPublishUploading
+    {
+        get => _isPublishUploading;
+        private set
+        {
+            if (SetProperty(ref _isPublishUploading, value))
+            {
+                OnPropertyChanged(nameof(CanPublishBundle));
+                PublishBundleCommand.RaiseCanExecuteChanged();
+                CancelPublishBundleCommand.RaiseCanExecuteChanged();
+            }
+        }
+    }
+
+    public string PublishBundleStatus
+    {
+        get => _publishBundleStatus;
+        private set => SetProperty(ref _publishBundleStatus, value);
+    }
+
+    public bool CanPublishBundle =>
+        !IsPublishUploading &&
+        CurrentUser is not null &&
+        HasPublishBundle &&
+        HasPublishBundlePicture;
+
+    /// <summary>What the chosen file says about the avatar it was built for.</summary>
+    public string PublishBundleIdentityText
+    {
+        get => _publishBundleIdentityText;
+        private set => SetProperty(ref _publishBundleIdentityText, value);
+    }
+
+    /// <summary>True when the id inside the file could not be read, which VRChat may refuse.</summary>
+    public bool PublishBundleIdentityIsWarning
+    {
+        get => _publishBundleIdentityIsWarning;
+        private set => SetProperty(ref _publishBundleIdentityIsWarning, value);
+    }
+
+    /// <summary>
+    /// The name a saved bundle file suggests: "Neko (PC) - Author.vrca" is Neko's avatar,
+    /// so the platform marker and the author are not part of the name.
+    /// </summary>
+    internal static string NameFromBundleFile(string path)
+    {
+        var stem = Path.GetFileNameWithoutExtension(path ?? string.Empty).Trim();
+        foreach (var marker in new[] { " (PC)", " (Quest)" })
+        {
+            var index = stem.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+            if (index > 0)
+            {
+                stem = stem[..index];
+                break;
+            }
+        }
+
+        stem = stem.Trim();
+        return string.IsNullOrWhiteSpace(stem) ? "New avatar" : stem;
+    }
+
+    /// <summary>Applies a file the reader picked; the dialogs and the tests both come through here.</summary>
+    internal void PublishBundlePicked(string path)
+    {
+        PublishBundlePath = path;
+        PublishBundlePlatform = VrcFileUpload.PlatformForBundleFile(path, _publishBundlePlatform);
+        if (string.IsNullOrWhiteSpace(_publishBundleName))
+        {
+            PublishBundleName = NameFromBundleFile(path);
+        }
+    }
+
+    internal void PublishBundlePicturePicked(string path)
+    {
+        PublishBundlePicturePath = path;
+    }
+
+    private void ChoosePublishBundle()
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "Choose the avatar bundle to publish",
+            Filter = "VRChat avatar bundle (*.vrca)|*.vrca|All files (*.*)|*.*",
+            CheckFileExists = true
+        };
+        if (dialog.ShowDialog() != true)
+        {
+            return;
+        }
+
+        PublishBundlePicked(dialog.FileName);
+        PublishBundleStatus = CanPublishBundle
+            ? "Ready. Press Publish as a new avatar."
+            : CurrentUser is null
+                ? "Sign in first: the avatar is created on the signed-in account."
+                : "Choose a picture next: a new avatar needs one.";
+    }
+
+    private void ChoosePublishBundlePicture()
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "Choose the picture this avatar is listed with",
+            Filter = "Pictures (*.png;*.jpg;*.jpeg;*.webp)|*.png;*.jpg;*.jpeg;*.webp|All files (*.*)|*.*",
+            CheckFileExists = true
+        };
+        if (dialog.ShowDialog() != true)
+        {
+            return;
+        }
+
+        PublishBundlePicturePicked(dialog.FileName);
+        PublishBundleStatus = CanPublishBundle
+            ? "Ready. Press Publish as a new avatar."
+            : "Choose a .vrca next: the bundle is the avatar.";
+    }
+
+    /// <summary>Reads the chosen bundle off the UI thread and says what it carries.</summary>
+    private void QueuePublishBundleIdentityCheck()
+    {
+        _publishIdentityCheck?.Cancel();
+        _publishIdentityCheck?.Dispose();
+        _publishIdentityCheck = null;
+
+        var path = _publishBundlePath;
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        {
+            PublishBundleIdentityIsWarning = false;
+            PublishBundleIdentityText = string.Empty;
+            return;
+        }
+
+        PublishBundleIdentityIsWarning = false;
+        PublishBundleIdentityText = "Reading the avatar id inside this 3D file…";
+        var request = new CancellationTokenSource();
+        _publishIdentityCheck = request;
+        _ = DescribePublishBundleIdentityAsync(path, request);
+    }
+
+    private async Task DescribePublishBundleIdentityAsync(string path, CancellationTokenSource request)
+    {
+        AvatarBundleIdentity identity;
+        try
+        {
+            identity = await Task.Run(() => ReadBundleIdentity(path), request.Token).ConfigureAwait(true);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            // An unobserved task exception can end the process once it is finalized.
+            identity = new AvatarBundleIdentity(null, null, ex.Message);
+        }
+
+        if (!ReferenceEquals(request, _publishIdentityCheck) || request.IsCancellationRequested)
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(identity.AvatarId))
+        {
+            PublishBundleIdentityIsWarning = true;
+            PublishBundleIdentityText =
+                "The avatar id inside this 3D file could not be read: " + identity.Note +
+                " VRChat's security check may refuse a file it cannot match.";
+            return;
+        }
+
+        PublishBundleIdentityIsWarning = false;
+        PublishBundleIdentityText =
+            $"This 3D file carries {identity.AvatarId}, the avatar it was built for. " +
+            "Publishing makes a new avatar and writes that new id into the file before uploading it.";
+    }
+
+    /// <summary>
+    /// Publishes a chosen .vrca as a brand-new avatar on the signed-in account, with the name
+    /// and picture the reader typed and picked here. No saved backup is read: that is the whole
+    /// point of this path, and it is the same VRChat call a restore makes.
+    /// </summary>
+    private async Task PublishBundleAsAvatarAsync()
+    {
+        if (!HasPublishBundle)
+        {
+            PublishBundleStatus = "Choose the .vrca to publish first.";
+            return;
+        }
+
+        if (!HasPublishBundlePicture)
+        {
+            PublishBundleStatus = "A new avatar needs a picture. Choose one first.";
+            return;
+        }
+
+        if (CurrentUser is null)
+        {
+            PublishBundleStatus = "Sign in first: the avatar is created on the signed-in account.";
+            return;
+        }
+
+        var name = PublishBundleSendName;
+        if (!PublishBundleAllowDuplicate && AccountHasAvatarNamed(name))
+        {
+            PublishBundleStatus =
+                $"{CurrentUser.DisplayName} already has an avatar called \"{name}\". " +
+                "Tick \"Publish even if this account already has…\" to make a second copy, or type a different name.";
+            return;
+        }
+
+        var picture = _publishBundlePicturePath;
+        var (bundle, questBundle, primaryPlatform) =
+            VrcFileUpload.PairBundlePlatforms(_publishBundlePath, null, _publishBundlePlatform);
+
+        IsPublishUploading = true;
+        _publishUpload = new CancellationTokenSource();
+        PublishBundleStatus = "Preparing the bundle…";
+        var progress = new Progress<string>(text => PublishBundleStatus = text);
+        try
+        {
+            var result = await _api.UploadAvatarBundleAsync(
+                bundle,
+                picture,
+                name,
+                PublishBundlePublic ? "public" : "private",
+                progress,
+                _publishUpload.Token,
+                questBundle,
+                string.Empty,
+                string.Empty,
+                primaryPlatform).ConfigureAwait(true);
+
+            LifecycleLog.Write(
+                $"bundle published: {result.AvatarId} \"{name}\" from {Path.GetFileName(_publishBundlePath)}");
+
+            await ReloadAvatarLibraryAfterRestoreAsync();
+
+            PublishBundleStatus = string.IsNullOrWhiteSpace(result.AvatarId)
+                ? $"Published \"{name}\". Reload your avatars to see the new one."
+                : $"Published \"{name}\" as a new avatar: {result.AvatarId}.";
+        }
+        catch (OperationCanceledException)
+        {
+            PublishBundleStatus = "Publish cancelled. Nothing was added to the account.";
+        }
+        catch (Exception ex) when (ex is VrcApiException or HttpRequestException or IOException or InvalidOperationException or FileNotFoundException)
+        {
+            LifecycleLog.Write($"bundle publish failed: {ex.GetType().Name}: {ex.Message}");
+            PublishBundleStatus = VrcFileUpload.UploadFailureText(ex);
+        }
+        finally
+        {
+            _publishUpload?.Dispose();
+            _publishUpload = null;
+            IsPublishUploading = false;
+        }
+    }
+
+    private void CancelPublishBundle()
+    {
+        _publishUpload?.Cancel();
+        PublishBundleStatus = "Cancelling the publish…";
     }
 
     private double _reuploadOffsetX;
@@ -3843,6 +4266,12 @@ public sealed partial class MainViewModel
     }
     public RelayCommand ChooseReuploadCustomPictureCommand { get; private set; } = null!;
     public AsyncRelayCommand UploadBundleAsAvatarCommand { get; private set; } = null!;
+
+    /// <summary>Publishes a chosen .vrca on its own, with a typed name and a picked picture.</summary>
+    public RelayCommand ChoosePublishBundleCommand { get; private set; } = null!;
+    public RelayCommand ChoosePublishBundlePictureCommand { get; private set; } = null!;
+    public AsyncRelayCommand PublishBundleCommand { get; private set; } = null!;
+    public RelayCommand CancelPublishBundleCommand { get; private set; } = null!;
     public RelayCommand CancelBundleUploadCommand { get; private set; } = null!;
     public AsyncRelayCommand SaveCurrentBundleCommand { get; private set; } = null!;
     public AsyncRelayCommand RestoreAllBundlesCommand { get; private set; } = null!;
@@ -4752,6 +5181,7 @@ public sealed partial class MainViewModel
         OnPropertyChanged(nameof(CanUploadBundle));
         ApplyAvatarUploadCommand.RaiseCanExecuteChanged();
         UploadBundleAsAvatarCommand.RaiseCanExecuteChanged();
+        PublishBundleCommand?.RaiseCanExecuteChanged();
         SwitchReuploadAccountCommand?.RaiseCanExecuteChanged();
     }
 
