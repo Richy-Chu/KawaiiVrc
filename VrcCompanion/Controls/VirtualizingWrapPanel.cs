@@ -86,13 +86,29 @@ public sealed class VirtualizingWrapPanel : VirtualizingPanel
     protected override Size MeasureOverride(Size availableSize)
     {
         var itemsControl = ItemsControl.GetItemsOwner(this);
-        var itemCount = itemsControl?.Items.Count ?? 0;
 
         var width = availableSize.Width;
         if (double.IsInfinity(width) || width <= 0)
         {
             width = ActualWidth > 0 ? ActualWidth : ItemWidth;
         }
+
+        if (itemsControl is null)
+        {
+            // A section switch or a close can leave a queued layout pass measuring this
+            // panel after its ItemsControl has let go of it. The generator is gone with it,
+            // and asking it to recycle is what threw from inside WPF (the crash dialog's
+            // NullReferenceException). There is nothing to lay out until it is re-hosted.
+            if (InternalChildren.Count > 0)
+            {
+                RemoveInternalChildRange(0, InternalChildren.Count);
+            }
+
+            _extent = 0;
+            return new Size(width, 0);
+        }
+
+        var itemCount = itemsControl.Items.Count;
 
         var itemWidth = Math.Max(1, ItemWidth);
         _columns = Math.Max(1, (int)Math.Floor(width / itemWidth));
@@ -235,38 +251,50 @@ public sealed class VirtualizingWrapPanel : VirtualizingPanel
 
         for (var childIndex = InternalChildren.Count - 1; childIndex >= 0; childIndex--)
         {
-            // A realised container is addressed by its position in the panel's
-            // child list, which is also the generator's realised order. Asking
-            // for a position by item index instead hands back the wrong card.
             var child = InternalChildren[childIndex];
-            var position = new GeneratorPosition(childIndex, 0);
-            if (_cardItems.TryGetValue(child, out var itemIndex) &&
-                itemIndex >= minIndex &&
-                itemIndex <= maxIndex)
+            var known = _cardItems.TryGetValue(child, out var itemIndex);
+            if (known && itemIndex >= minIndex && itemIndex <= maxIndex)
             {
                 continue;
             }
 
             _cardItems.Remove(child);
 
-            if (generator is IRecyclingItemContainerGenerator recycling)
-            {
-                // The card is kept for the next row that needs one, which is
-                // what stops a fast scroll from building a new visual for every
-                // avatar it passes. Recycle usually detaches the child itself;
-                // removing it again in that case would take a neighbour with
-                // it and leave the grid blank.
-                recycling.Recycle(position, 1);
-                if (VisualTreeHelper.GetParent(child) == this)
-                {
-                    RemoveInternalChildRange(childIndex, 1);
-                }
+            // The panel's child order is not the generator's realised order: a card can be
+            // recycled, re-inserted at another child index, or left over from a list reset.
+            // A GeneratorPosition built from childIndex therefore pointed at a container the
+            // generator no longer had, and ItemContainerGenerator.Remove threw the
+            // NullReferenceException the crash dialog reported. Ask the generator where this
+            // item's own container is; when it has forgotten the card there is nothing to give
+            // back, and dropping the child is the whole cleanup.
+            var source = generator as ItemContainerGenerator;
+            var isItsContainer = known && source is not null &&
+                                 ReferenceEquals(source.ContainerFromIndex(itemIndex), child);
+            var position = isItsContainer && generator is not null
+                ? generator.GeneratorPositionFromIndex(itemIndex)
+                : new GeneratorPosition(-1, 0);
 
-                continue;
+            if (generator is not null && position.Index >= 0)
+            {
+                if (generator is IRecyclingItemContainerGenerator recycling)
+                {
+                    // The card is kept for the next row that needs one, which is
+                    // what stops a fast scroll from building a new visual for every
+                    // avatar it passes.
+                    recycling.Recycle(position, 1);
+                }
+                else
+                {
+                    generator.Remove(position, 1);
+                }
             }
 
-            generator.Remove(position, 1);
-            RemoveInternalChildRange(childIndex, 1);
+            // Recycle usually detaches the child itself; removing it again in that case would
+            // take a neighbour with it and leave the grid blank.
+            if (VisualTreeHelper.GetParent(child) == this)
+            {
+                RemoveInternalChildRange(childIndex, 1);
+            }
         }
     }
 

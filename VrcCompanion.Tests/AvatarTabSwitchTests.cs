@@ -369,6 +369,46 @@ public class AvatarTabSwitchTests
     }
 
     [Fact]
+    public void ChangingTheListWhileScrolledRecyclesTheGridInsteadOfCrashing()
+    {
+        WpfTestHost.Run(() =>
+        {
+            using var shell = new MainViewModel(IsolatedApi());
+            TestHooks.SetLoggedIn(shell);
+            SeedLibrary(shell, 200);
+            var window = CreateWindow(shell);
+            window.Show();
+            Select(shell, window, "avatars");
+
+            var viewModel = shell.AvatarViewModel!;
+            window.UpdateLayout();
+            var panel = AvatarPanel(window)!;
+            var scroll = FindAncestor<ScrollViewer>(panel)!;
+            scroll.ScrollToVerticalOffset(scroll.ScrollableHeight / 2);
+            window.UpdateLayout();
+
+            // A new search publishes a whole new collection while cards of the old one are
+            // still realised. The cleanup used to hand the generator a position built from
+            // the panel's child index, which is not the generator's realised order once a
+            // card was recycled - the NullReferenceException the crash dialog reported.
+            viewModel.SearchTerm = "Avatar 1";
+            window.UpdateLayout();
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            window.UpdateLayout();
+
+            Assert.True(panel.Children.Count > 0, "the filtered grid realised no cards");
+
+            viewModel.SearchTerm = string.Empty;
+            window.UpdateLayout();
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            window.UpdateLayout();
+
+            Assert.True(panel.Children.Count > 0, "the cleared grid realised no cards");
+            window.Close();
+        });
+    }
+
+    [Fact]
     public void TheFavouritesGridOnlyKeepsTheCardsNearTheViewportResident()
     {
         WpfTestHost.Run(() =>

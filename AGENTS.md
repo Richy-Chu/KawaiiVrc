@@ -12,7 +12,7 @@ newer SDK may be the local default: to check SDK 8 compatibility, write a `globa
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.208**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.209**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -128,6 +128,23 @@ file inline and never freed it.
 
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
+
+### What 1.0.209 changed
+
+- **The card grid no longer crashes while cleaning up recycled cards.** `crash.log` recorded a
+  `NullReferenceException` inside WPF's `ItemContainerGenerator.Remove`, reached from
+  `VirtualizingWrapPanel.CleanUpItems` during a layout pass (the app was on the Worlds section, one
+  of the four grids this panel backs). `CleanUpItems` used to build a `GeneratorPosition` out of the
+  panel's own child index; the generator's realised order is not the child order once a card has
+  been recycled or the list was reset, so the position could point at a container it no longer had.
+  It now asks the generator where that item's container is, recycles only when the container *is*
+  this child, and otherwise just drops the child. `MeasureOverride` also stops touching the
+  generator once `ItemsControl.GetItemsOwner` is null (a section switch or close during a queued
+  layout), where the generator is already gone. **Do not go back to `new GeneratorPosition(childIndex, 0)`.**
+- **Tests: 1387.** `AvatarTabSwitchTests.ChangingTheListWhileScrolledRecyclesTheGridInsteadOfCrashing`
+  scrolls the avatar grid, filters it and clears the filter again, and requires cards to remain
+  realised. The crash itself could not be reproduced on demand, so this test passes on the old code
+  too; the fix is read from the stack and the generator contract, not from a red test.
 
 ### What 1.0.208 changed
 
