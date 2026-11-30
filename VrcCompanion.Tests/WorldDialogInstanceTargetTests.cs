@@ -361,6 +361,33 @@ public class WorldDialogInstanceTargetTests
         Assert.False(shell.OpenWorldDetailsForLocationCommand.CanExecute(null));
     }
 
+    [Fact]
+    public void TheCreateButtonFollowsTheDialogFinishingItsHostList()
+    {
+        using var handler = new WorldHandler();
+        using var api = new VrcApiClient(null, handler);
+        using var shell = new MainViewModel(api);
+        var dialog = new WorldDialogViewModel(
+            new WorldItem(new VrcWorld { Id = WorldId, Name = "Popcorn Palace" }),
+            api,
+            ImageLoader.Shared);
+        shell.SetWorldDialogForTests(dialog);
+
+        var raised = 0;
+        shell.CreateInstanceCommand.CanExecuteChanged += (_, _) => raised++;
+
+        // A pinned world has no instance to open, so its dialog is loaded behind a busy state:
+        // the first answer was "not yet", and nothing asked again once the groups arrived, which
+        // left the button greyed out for the whole visit.
+        dialog.SetLoadingOwnersForTests(true);
+        Assert.False(shell.CreateInstanceCommand.CanExecute(null));
+
+        dialog.SetLoadingOwnersForTests(false);
+
+        Assert.True(raised >= 2, $"the create command was refreshed {raised} time(s)");
+        Assert.True(shell.CreateInstanceCommand.CanExecute(null));
+    }
+
     private sealed class WorldHandler : HttpMessageHandler
     {
         public bool FailCreate { get; set; }

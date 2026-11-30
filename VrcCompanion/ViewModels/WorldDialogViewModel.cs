@@ -1346,6 +1346,9 @@ public sealed class WorldDialogViewModel : ViewModelBase
         ? $"Create for {_selectedOwner.Label}"
         : "Create instance";
 
+    /// <summary>Test hook: the host list's loading flag, as the group read would set it.</summary>
+    internal void SetLoadingOwnersForTests(bool value) => IsLoadingOwners = value;
+
     public bool IsLoadingOwners
     {
         get => _isLoadingOwners;

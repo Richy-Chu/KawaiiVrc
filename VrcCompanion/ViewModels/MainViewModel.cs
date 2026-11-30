@@ -2427,13 +2427,45 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
         get => _worldDialog;
         private set
         {
-            if (SetProperty(ref _worldDialog, value))
+            if (ReferenceEquals(_worldDialog, value))
             {
-                OnPropertyChanged(nameof(HasWorldDialog));
-                RaiseCommandStates();
+                return;
             }
+
+            if (_worldDialog is not null)
+            {
+                _worldDialog.PropertyChanged -= OnWorldDialogPropertyChanged;
+            }
+
+            SetProperty(ref _worldDialog, value);
+            if (_worldDialog is not null)
+            {
+                _worldDialog.PropertyChanged += OnWorldDialogPropertyChanged;
+            }
+
+            OnPropertyChanged(nameof(HasWorldDialog));
+            RaiseCommandStates();
         }
     }
+
+    /// <summary>
+    /// CreateInstanceCommand lives here but its answer depends on the dialog finishing its own
+    /// host list. Nothing else raises it afterwards, so a dialog opened behind a busy state - the
+    /// pinned-world path loads the world first - kept the "Create instance" button greyed out for
+    /// the whole visit even once the groups had arrived.
+    /// </summary>
+    private void OnWorldDialogPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(WorldDialogViewModel.IsLoadingOwners) or nameof(WorldDialogViewModel.IsCreating) ||
+            e.PropertyName is nameof(WorldDialogViewModel.IsLoading))
+        {
+            CreateInstanceCommand.RaiseCanExecuteChanged();
+            RefreshWorldDialogCommand.RaiseCanExecuteChanged();
+        }
+    }
+
+    /// <summary>Test hook: assign the dialog the way a world open does.</summary>
+    internal void SetWorldDialogForTests(WorldDialogViewModel dialog) => WorldDialog = dialog;
 
     public bool HasWorldDialog => _worldDialog is not null;
 

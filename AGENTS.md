@@ -6,13 +6,13 @@ KawaiiVrc is a WPF app (`VrcCompanion/`, net8.0-windows10.0.19041.0) with its xu
     dotnet build VrcCompanion.Tests/VrcCompanion.Tests.csproj -c Release -v q --nologo
     dotnet test VrcCompanion.Tests/VrcCompanion.Tests.csproj -c Release --no-build --nologo
 
-A full run is 1384 tests and takes about 7 minutes. CI builds with SDK 8, while a
+A full run is 1388 tests and takes about 7 minutes. CI builds with SDK 8, while a
 newer SDK may be the local default: to check SDK 8 compatibility, write a `global.json` with
 `{"sdk":{"version":"8.0.427","rollForward":"latestPatch"}}`, build, then delete it.
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.209**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.210**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -128,6 +128,23 @@ file inline and never freed it.
 
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
+
+### What 1.0.210 changed
+
+- **A pinned world's dialog can create an instance again.** The host rows and **Create instance** were
+  greyed out for a world opened from Pinned worlds, while the same world from Worlds worked. The
+  button's `CanExecute` reads `WorldDialog.IsLoadingOwners` and the shell's `IsBusy`, and nothing
+  raised `CreateInstanceCommand` when those settled: a normal world sets the dialog with both false, so
+  the button was evaluated enabled; the pinned path loads the world behind `PushBusy` first, so the
+  dialog was set while `IsBusy` was true and the group read still in flight, and the last answer -
+  "disabled" - stuck for the rest of the visit. `MainViewModel.WorldDialog` now subscribes to its
+  dialog's `PropertyChanged` and re-raises `CreateInstanceCommand`/`RefreshWorldDialogCommand` when
+  `IsLoadingOwners`, `IsCreating` or `IsLoading` change, and unsubscribes the previous dialog. **Do not
+  make a command depend on dialog state without a raise from that state** - WPF only re-asks a button
+  when `CanExecuteChanged` fires.
+- **Tests: 1388.** `WorldDialogInstanceTargetTests.TheCreateButtonFollowsTheDialogFinishingItsHostList`
+  sets the dialog through `SetWorldDialogForTests`, moves `SetLoadingOwnersForTests` and requires the
+  command to be refreshed and enabled; it fails on the 1.0.209 code with "refreshed 0 time(s)".
 
 ### What 1.0.209 changed
 
