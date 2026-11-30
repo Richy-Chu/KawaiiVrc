@@ -1844,7 +1844,8 @@ public sealed class AvatarViewModel : ViewModelBase
                         continue;
                     }
 
-                    if (Services.AvatarBackupService.ClearRestoredOn(backup, avatar.Id, accountId))
+                    if (Services.AvatarBackupService.ClearRestoredOn(
+                            backup, avatar.Id, accountId, avatar.DisplayName))
                     {
                         forgiven++;
                     }

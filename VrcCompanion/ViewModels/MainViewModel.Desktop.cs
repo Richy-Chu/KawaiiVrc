@@ -2215,6 +2215,7 @@ public sealed partial class MainViewModel
 
             var total = _reuploadBackup.Avatars.Count;
             var accountId = CurrentUser?.Id;
+            var own = OwnAvatarSets();
             var ready = 0;
             var noBundle = 0;
             var noPicture = 0;
@@ -2229,7 +2230,8 @@ public sealed partial class MainViewModel
                 {
                     noPicture++;
                 }
-                else if (entry.WasRestoredOn(accountId, _reuploadBackup.AccountId))
+                else if (entry.WasRestoredOn(accountId, _reuploadBackup.AccountId) &&
+                         !RestoredCopyIsGone(entry, entry.Title, accountId, own))
                 {
                     already++;
                 }
@@ -3140,6 +3142,7 @@ public sealed partial class MainViewModel
         // keeps it, so another account can still receive it, while a rerun on this one
         // does not make a second copy of every avatar and flood the account.
         var targetAccountId = CurrentUser?.Id ?? string.Empty;
+        var own = OwnAvatarSets();
         var pending = new List<UploadedAvatarSnapshot>();
         var alreadyHere = 0;
         foreach (var entry in _reuploadBackup.Avatars)
@@ -3154,7 +3157,10 @@ public sealed partial class MainViewModel
                 continue;
             }
 
-            if (entry.WasRestoredOn(targetAccountId, _reuploadBackup.AccountId))
+            // A copy deleted on VRChat's website or in the game cannot clear the backup's own
+            // note, so a note alone must not keep an avatar out of the run for ever.
+            if (entry.WasRestoredOn(targetAccountId, _reuploadBackup.AccountId) &&
+                !RestoredCopyIsGone(entry, entry.Title, targetAccountId, own))
             {
                 alreadyHere++;
                 continue;
@@ -3204,7 +3210,7 @@ public sealed partial class MainViewModel
                     var quest = VrcFileUpload.IsAndroidPlatform(primaryPlatform) || !entry.HasQuestBundle
                         ? null
                         : entry.QuestBundlePath;
-                    await _api.UploadAvatarBundleAsync(
+                    var created = await _api.UploadAvatarBundleAsync(
                         primary,
                         entry.ImageFile,
                         name,
@@ -3216,7 +3222,7 @@ public sealed partial class MainViewModel
                         entry.QuestUnityVersion,
                         primaryPlatform).ConfigureAwait(true);
                     AvatarBackupService.MarkRestoredOn(
-                        _reuploadBackup, entry.Id, targetAccountId, writeIndex: false);
+                        _reuploadBackup, entry.Id, targetAccountId, created.AvatarId, writeIndex: false);
                     restored++;
                     if (quest is not null)
                     {
@@ -3249,6 +3255,7 @@ public sealed partial class MainViewModel
             }
 
             RefreshReuploadItems();
+            await ReloadAvatarLibraryAfterRestoreAsync();
             var both = bothPlatforms > 0 ? $" {bothPlatforms:N0} of them on both PC and Quest at once." : string.Empty;
             var skipped = alreadyHere > 0 ? $" {alreadyHere:N0} already on this account were skipped." : string.Empty;
             var from = string.IsNullOrWhiteSpace(_reuploadBackup.AccountName)
@@ -3329,6 +3336,21 @@ public sealed partial class MainViewModel
         var saved = _reuploadBackup?.Avatars.FirstOrDefault(candidate =>
             string.Equals(candidate.Id, item.Id, StringComparison.Ordinal));
         var alreadyHere = saved?.WasRestoredOn(CurrentUser?.Id, _reuploadBackup?.AccountId) == true;
+        if (alreadyHere && saved is not null &&
+            RestoredCopyIsGone(saved, name, CurrentUser?.Id, OwnAvatarSets()))
+        {
+            // The copy was deleted outside this app (the website, the game, or before the
+            // delete-clears-the-note change). Forget it: the account is the truth, and a
+            // restore of a deleted avatar is exactly what the reader is asking for.
+            if (_reuploadBackup is not null && !string.IsNullOrWhiteSpace(CurrentUser?.Id))
+            {
+                AvatarBackupService.ClearRestoredOn(_reuploadBackup, saved.Id, CurrentUser.Id);
+            }
+
+            alreadyHere = false;
+            OnPropertyChanged(nameof(ReuploadRestorePlanText));
+        }
+
         if (!ReuploadAllowDuplicate && (alreadyHere || AccountHasAvatarNamed(name)))
         {
             ReuploadBundleStatus = alreadyHere
@@ -3360,8 +3382,11 @@ public sealed partial class MainViewModel
             item.IsReuploaded = true;
             if (_reuploadBackup is not null && !string.IsNullOrWhiteSpace(CurrentUser?.Id))
             {
-                AvatarBackupService.MarkRestoredOn(_reuploadBackup, item.Id, CurrentUser.Id);
+                AvatarBackupService.MarkRestoredOn(
+                    _reuploadBackup, item.Id, CurrentUser.Id, result.AvatarId);
             }
+
+            await ReloadAvatarLibraryAfterRestoreAsync();
 
             const string stays = " It stays in this backup, so it can be restored onto another account too.";
 
@@ -3585,6 +3610,96 @@ public sealed partial class MainViewModel
         finally
         {
             IsReuploadSwitching = false;
+        }
+    }
+
+    /// <summary>
+    /// The ids and names on the signed-in account, but only when the list held here is
+    /// complete. A throttled read is short and would look like "that copy is gone", which
+    /// would make a duplicate; with no trustworthy list this returns null and the backup's
+    /// own note stands.
+    /// </summary>
+    private (HashSet<string> Ids, HashSet<string> Names)? OwnAvatarSets()
+    {
+        if (AvatarViewModel?.LibraryComplete != true && !_api.OwnAvatarsAreComplete)
+        {
+            return null;
+        }
+
+        IReadOnlyList<Avatar>? avatars = AvatarViewModel?.LoadedLibrary;
+        if (avatars is null || avatars.Count == 0)
+        {
+            avatars = _api.TryGetCachedOwnAvatars(out var cached) ? cached : null;
+        }
+
+        if (avatars is null || avatars.Count == 0)
+        {
+            return null;
+        }
+
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var avatar in avatars)
+        {
+            if (!string.IsNullOrWhiteSpace(avatar.Id))
+            {
+                ids.Add(avatar.Id);
+            }
+
+            if (!string.IsNullOrWhiteSpace(avatar.Name))
+            {
+                names.Add(avatar.Name.Trim());
+            }
+        }
+
+        return (ids, names);
+    }
+
+    /// <summary>
+    /// Whether the copy a remembered restore made has been deleted from the account. The
+    /// backup's note is only a hint: a delete on VRChat's website or in the game cannot
+    /// update it, and the entry then refused a fresh restore with "already restored" for
+    /// good. Only a complete own list can answer this.
+    /// </summary>
+    internal static bool RestoredCopyIsGone(
+        UploadedAvatarSnapshot entry,
+        string name,
+        string? accountId,
+        (HashSet<string> Ids, HashSet<string> Names)? own)
+    {
+        if (own is null)
+        {
+            return false;
+        }
+
+        var createdId = entry.RestoredCopyOn(accountId);
+        if (!string.IsNullOrWhiteSpace(createdId))
+        {
+            return !own.Value.Ids.Contains(createdId);
+        }
+
+        return !own.Value.Names.Contains((name ?? string.Empty).Trim());
+    }
+
+    /// <summary>
+    /// Reads the account's own avatars again after a restore, so the avatar that was just
+    /// made appears in the library instead of only on the next launch.
+    /// </summary>
+    private async Task ReloadAvatarLibraryAfterRestoreAsync()
+    {
+        var avatars = AvatarViewModel;
+        if (avatars is null || avatars.IsBusy)
+        {
+            return;
+        }
+
+        try
+        {
+            await avatars.LoadAsync().ConfigureAwait(true);
+        }
+        catch (Exception ex) when (ex is VrcApiException or HttpRequestException or OperationCanceledException)
+        {
+            // The restore itself already succeeded; the library catches up on its own.
         }
     }
 

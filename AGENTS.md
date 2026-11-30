@@ -12,7 +12,7 @@ newer SDK may be the local default: to check SDK 8 compatibility, write a `globa
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.201**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.202**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -128,6 +128,27 @@ file inline and never freed it.
 
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
+
+### What 1.0.202 changed
+
+- **A restore reloads the avatar library when it finishes** (`ReloadAvatarLibraryAfterRestoreAsync`),
+  once per single restore and once at the end of a bulk run. The restore had always created the
+  avatar (`UploadAvatarBundleAsync` only returns after the fill-in PUT), but the avatar tab kept the
+  list read before it, so the account looked unchanged and the copy seemed missing. `LoadAsync`
+  always re-reads from the API, so this is a real refresh.
+- **Deleting a copy clears the "restored on" note.** `ClearRestoredOn` matched only the saved
+  entry's id, but the deleted avatar is the *new* id the restore made, so the note never cleared and
+  the restore refused for ever. It now matches the entry id, the recorded copy id
+  (`RestoredCopyOn`) and the avatar name, and `MarkRestoredOn` records the created id in
+  `restoredCopies` per account. **Keep that id when adding restore paths** - it is what makes a
+  delete outside the app detectable.
+- **A stale note no longer blocks a restore.** `MainViewModel.RestoredCopyIsGone` (internal, tested)
+  checks the notes against a *complete* own-avatar list; a copy deleted on VRChat's website or in the
+  game is forgotten and restored fresh. A throttled/incomplete list returns null and the note stands,
+  so a short read cannot make duplicates.
+- **Tests: 1357.** `AvatarRestoreRecordTests` covers the recorded copy id (including the index round
+  trip), clearing by copy id and by name, the stale-note check, and that a missing list never counts
+  as a delete.
 
 ### What 1.0.201 changed
 

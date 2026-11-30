@@ -38,6 +38,23 @@ public sealed class UploadedAvatarSnapshot
     public List<string> ReuploadedOn { get; set; } = new();
 
     /// <summary>
+    /// The avatar each restore created, per account. The note above only says "restored
+    /// there"; this says which avatar it became, so a copy deleted on VRChat's own website
+    /// or in the game can be recognised as gone instead of blocking a fresh restore for ever.
+    /// </summary>
+    [JsonPropertyName("restoredCopies")]
+    public Dictionary<string, string> RestoredCopies { get; set; } = new(StringComparer.Ordinal);
+
+    /// <summary>The id of the copy a restore made on that account, when it was recorded.</summary>
+    public string? RestoredCopyOn(string? accountId) =>
+        !string.IsNullOrWhiteSpace(accountId) &&
+        RestoredCopies is { Count: > 0 } &&
+        RestoredCopies.TryGetValue(accountId, out var avatarId) &&
+        !string.IsNullOrWhiteSpace(avatarId)
+            ? avatarId
+            : null;
+
+    /// <summary>
     /// Whether this avatar has already been created on that account. Backups written
     /// before accounts were tracked only carry <see cref="Reuploaded"/>, which meant the
     /// backup's own account: such an avatar still restores onto a different account, but
@@ -616,6 +633,7 @@ public static class AvatarBackupService
         UploadedAvatarBackup backup,
         string avatarId,
         string accountId,
+        string? createdAvatarId = null,
         bool writeIndex = true)
     {
         var entry = backup.Avatars.FirstOrDefault(item =>
@@ -630,6 +648,14 @@ public static class AvatarBackupService
             !entry.ReuploadedOn.Any(id => string.Equals(id, accountId, StringComparison.Ordinal)))
         {
             entry.ReuploadedOn.Add(accountId);
+        }
+
+        // Which avatar the restore made there, so a later delete can be noticed even when it
+        // happened outside this app.
+        if (!string.IsNullOrWhiteSpace(accountId) && !string.IsNullOrWhiteSpace(createdAvatarId))
+        {
+            entry.RestoredCopies ??= new Dictionary<string, string>(StringComparer.Ordinal);
+            entry.RestoredCopies[accountId] = createdAvatarId;
         }
 
         entry.Reuploaded = true;
@@ -650,10 +676,21 @@ public static class AvatarBackupService
         UploadedAvatarBackup backup,
         string avatarId,
         string accountId,
+        string? avatarName = null,
         bool writeIndex = true)
     {
+        // The id passed in is the avatar that was just deleted, which for a restored copy is
+        // the one the restore made - not the saved entry's id. Matching only the entry's id
+        // meant deleting a copy never cleared the note, and the backup kept saying "already
+        // restored" with nothing on the account to show for it.
         var entry = backup.Avatars.FirstOrDefault(item =>
-            string.Equals(item.Id, avatarId, StringComparison.Ordinal));
+                        string.Equals(item.Id, avatarId, StringComparison.Ordinal))
+                    ?? backup.Avatars.FirstOrDefault(item =>
+                        string.Equals(item.RestoredCopyOn(accountId), avatarId, StringComparison.Ordinal))
+                    ?? (string.IsNullOrWhiteSpace(avatarName)
+                        ? null
+                        : backup.Avatars.FirstOrDefault(item =>
+                            string.Equals(item.Name?.Trim(), avatarName.Trim(), StringComparison.OrdinalIgnoreCase)));
         if (entry is null || string.IsNullOrWhiteSpace(accountId))
         {
             return false;
@@ -661,6 +698,7 @@ public static class AvatarBackupService
 
         var removed = entry.ReuploadedOn?.RemoveAll(id =>
             string.Equals(id, accountId, StringComparison.Ordinal)) > 0;
+        var removedCopy = entry.RestoredCopies?.Remove(accountId) == true;
 
         // The legacy flag only ever meant "restored on the backup's own account".
         var clearedLegacy = false;
@@ -671,7 +709,7 @@ public static class AvatarBackupService
             entry.Reuploaded = false;
         }
 
-        if (!removed && !clearedLegacy)
+        if (!removed && !clearedLegacy && !removedCopy)
         {
             return false;
         }
