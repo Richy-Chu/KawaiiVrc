@@ -12,7 +12,7 @@ newer SDK may be the local default: to check SDK 8 compatibility, write a `globa
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.207**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.208**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -128,6 +128,20 @@ file inline and never freed it.
 
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
+
+### What 1.0.208 changed
+
+- **A live session is saved with its world name as soon as VRChat writes it.** 1.0.207 only named
+  rows from the importer, which runs at launch, so a session being recorded right now stayed
+  "Unknown world" until the next start. `VrChatLogPlayerService` now parses
+  `[Behaviour] Entering Room: <name>` beside `Joining`, keeps it in `_worldName` (cleared by a new
+  join, a leave, a log switch and `Reset`), and publishes it as `VrChatLogSnapshot.WorldName`.
+  `InstanceHistoryRecorder.Observe` compares it with `_activeWorldName` and writes the first change
+  with `InstanceHistoryStore.UpsertMetadata` - one metadata write per session, not per tick.
+  **Do not depend on the importer for live rows:** the importer only runs at launch.
+- **Tests: 1386.** `InstanceTests.TheRoomLineNamesTheLiveSnapshot` pins the reader's name; the new
+  `InstanceHistoryTests.ALiveSessionIsNamedAsSoonAsTheRoomLineIsRead` polls once without a name and
+  once with it, then reads the stored row back named.
 
 ### What 1.0.207 changed
 

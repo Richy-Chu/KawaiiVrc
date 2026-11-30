@@ -48,7 +48,10 @@ public sealed record VrChatLogSnapshot(
     IReadOnlyDictionary<string, LoggedAvatar>? Avatars = null,
     IReadOnlyDictionary<string, LoggedAvatar>? AvatarSwitches = null,
     IReadOnlyList<VrChatLogActivity>? Activity = null,
-    int ActivityRevision = 0);
+    int ActivityRevision = 0,
+    // The room's own name from VRChat's "Entering Room" line, which arrives a moment after
+    // the join. Empty until that line is read: the join itself only carries the id.
+    string WorldName = "");
 
 /// <summary>
 /// Reads VRChat's own output log to track the current instance and the players
@@ -60,6 +63,12 @@ public sealed class VrChatLogPlayerService
 {
     private static readonly Regex Joining = new(
         @"\[Behaviour\] Joining (?<location>wrld_[^\s]+)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    // VRChat names the room on the line after the join, so the name reaches a session as
+    // soon as it is read rather than only from the next launch's log import.
+    private static readonly Regex EnteringRoom = new(
+        @"\[Behaviour\] Entering Room: (?<name>.+?)\s*$",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private static readonly Regex Joined = new(
@@ -133,6 +142,7 @@ public sealed class VrChatLogPlayerService
     private string _logPath = string.Empty;
     private long _position;
     private string _location = string.Empty;
+    private string _worldName = string.Empty;
     private DateTime _lastLogScan = DateTime.MinValue;
     private DateTime _lastGameCheck = DateTime.MinValue;
     private bool _lastGameRunning;
@@ -227,6 +237,7 @@ public sealed class VrChatLogPlayerService
                 _unblockedNames.Clear();
                 ClearActivity();
                 _location = string.Empty;
+                _worldName = string.Empty;
             }
 
             using var stream = new FileStream(
@@ -245,6 +256,7 @@ public sealed class VrChatLogPlayerService
                 _pendingUnpackAuthor = string.Empty;
                 ClearActivity();
                 _location = string.Empty;
+                _worldName = string.Empty;
             }
 
             stream.Seek(_position, SeekOrigin.Begin);
@@ -288,6 +300,7 @@ public sealed class VrChatLogPlayerService
         _unblockedNames.Clear();
         ClearActivity();
         _location = string.Empty;
+        _worldName = string.Empty;
         _position = 0;
         _logPath = string.Empty;
         _lastLogScan = DateTime.MinValue;
@@ -339,7 +352,8 @@ public sealed class VrChatLogPlayerService
             // Published once per change: a poll that finds no new line returns the
             // same list, so a bound page never re-walks it for nothing.
             _activitySnapshot ??= _activity.ToArray(),
-            _activityRevision);
+            _activityRevision,
+            _worldName);
     }
 
     private void Parse(string line)
@@ -364,11 +378,21 @@ public sealed class VrChatLogPlayerService
                     // Joins and leaves belong to the room they happened in, so a new
                     // instance starts its own list instead of inheriting the last one.
                     ClearActivity();
+                    // The new room's line has not been read yet, so the last world's name
+                    // must not describe this instance in between.
+                    _worldName = string.Empty;
                 }
 
                 _location = location;
             }
 
+            return;
+        }
+
+        var room = EnteringRoom.Match(line);
+        if (room.Success)
+        {
+            _worldName = room.Groups["name"].Value.Trim();
             return;
         }
 
@@ -488,6 +512,7 @@ public sealed class VrChatLogPlayerService
             _pendingUnpackAuthor = string.Empty;
             ClearActivity();
             _location = string.Empty;
+            _worldName = string.Empty;
             return;
         }
 

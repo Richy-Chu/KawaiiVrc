@@ -81,6 +81,37 @@ public class InstanceTests
     }
 
     [Fact]
+    public void TheRoomLineNamesTheLiveSnapshot()
+    {
+        // The join carries only an id. The name is on the next line, and the live reader has to
+        // pass it on so a new session is saved with its world name immediately.
+        var path = Path.Combine(
+            Path.GetTempPath(),
+            "vrccompanion-instance-" + Guid.NewGuid().ToString("N") + ".log");
+        try
+        {
+            File.WriteAllText(path, string.Join('\n', new[]
+            {
+                $"2026.11.14 12:00:00 Log - [Behaviour] Joining {Location}",
+                "2026.11.14 12:00:01 Log - [Behaviour] Entering Room: The Great Pug",
+                $"2026.11.14 12:00:02 Log - [Behaviour] OnPlayerJoined Logged Person ({LoggedUserId})",
+                string.Empty
+            }));
+
+            var service = new VrChatLogPlayerService(() => path);
+            var snapshot = service.Poll();
+
+            Assert.NotNull(snapshot);
+            Assert.Equal(Location, snapshot!.Location);
+            Assert.Equal("The Great Pug", snapshot.WorldName);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
 
     public async Task InstanceEndpointParsesRealWorldAndPlayerData()
     {

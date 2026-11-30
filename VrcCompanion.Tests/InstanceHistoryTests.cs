@@ -110,6 +110,35 @@ public sealed class InstanceHistoryTests : IDisposable
     }
 
     [Fact]
+    public void ALiveSessionIsNamedAsSoonAsTheRoomLineIsRead()
+    {
+        var store = new InstanceHistoryStore(Path.Combine(_directory, "history.json"));
+        var recorder = new InstanceHistoryRecorder(store);
+        recorder.SetAccount(new VrcUser { Id = Me, DisplayName = "Me" });
+        var start = DateTimeOffset.Now.AddMinutes(-2);
+
+        // The join poll creates the row before VRChat has written the room's name.
+        recorder.Observe(
+            new VrChatLogSnapshot(LocationA, new[] { new VrChatLogPlayer(Me, "Me") }),
+            gameRunning: true,
+            start);
+        Assert.Equal(string.Empty, Assert.Single(store.ForAccount(Me)).WorldName);
+
+        // The next poll carries it, and the stored row is named without waiting for a launch.
+        recorder.Observe(
+            new VrChatLogSnapshot(
+                LocationA,
+                new[] { new VrChatLogPlayer(Me, "Me") },
+                WorldName: "The Great Pug"),
+            gameRunning: true,
+            start.AddSeconds(2));
+
+        var named = Assert.Single(store.ForAccount(Me));
+        Assert.Equal("The Great Pug", named.WorldName);
+        Assert.Equal(WorldA, named.WorldId);
+    }
+
+    [Fact]
     public void OneResolvedWorldNamesEveryStoredVisitToIt()
     {
         var store = new InstanceHistoryStore(Path.Combine(_directory, "history.json"));

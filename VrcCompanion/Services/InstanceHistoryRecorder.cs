@@ -15,6 +15,9 @@ public sealed class InstanceHistoryRecorder
     private string _accountAvatarUrl = string.Empty;
     private string _activeEntryId = string.Empty;
     private string _activeLocation = string.Empty;
+    // The world name already written for the active entry. VRChat writes it on the line after
+    // the join, so it arrives one poll later than the session and is written once, not per tick.
+    private string _activeWorldName = string.Empty;
 
     // Observe now runs on a thread-pool thread, while the account can be set and the recorder
     // stopped from the dispatcher. Both move the same session fields, so they take turns.
@@ -51,6 +54,7 @@ public sealed class InstanceHistoryRecorder
         {
             _activeEntryId = string.Empty;
             _activeLocation = string.Empty;
+            _activeWorldName = string.Empty;
             CloseStaleRows(_accountUserId);
         }
     }
@@ -101,6 +105,7 @@ public sealed class InstanceHistoryRecorder
                 active.LastEventAt == default ? active.LastSeenAt : active.LastEventAt);
             _activeEntryId = string.Empty;
             _activeLocation = string.Empty;
+            _activeWorldName = string.Empty;
             return true;
         }
 
@@ -117,6 +122,7 @@ public sealed class InstanceHistoryRecorder
             {
                 _activeEntryId = active.Id;
                 _activeLocation = active.Location;
+                _activeWorldName = active.WorldName;
             }
         }
 
@@ -151,7 +157,20 @@ public sealed class InstanceHistoryRecorder
 
             _activeEntryId = active.Id;
             _activeLocation = active.Location;
+            _activeWorldName = active.WorldName;
             locationChanged = true;
+        }
+
+        // The join line carries only an id; the room's name is written on its own line a
+        // moment later. Name the row as soon as that line is read instead of leaving it as
+        // "Unknown world" until the next launch's log import picks the name up.
+        var worldName = (snapshot.WorldName ?? string.Empty).Trim();
+        if (worldName.Length > 0 &&
+            !string.Equals(worldName, _activeWorldName, StringComparison.Ordinal))
+        {
+            active.WorldName = worldName;
+            _store.UpsertMetadata(active);
+            _activeWorldName = worldName;
         }
 
         SyncPlayers(active, snapshot.Players, now);
@@ -188,6 +207,7 @@ public sealed class InstanceHistoryRecorder
 
         _activeEntryId = string.Empty;
         _activeLocation = string.Empty;
+        _activeWorldName = string.Empty;
     }
 
     private void CloseStaleRows(string accountUserId)
