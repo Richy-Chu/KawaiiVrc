@@ -12,7 +12,7 @@ newer SDK may be the local default: to check SDK 8 compatibility, write a `globa
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.195**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.196**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -128,6 +128,37 @@ file inline and never freed it.
 
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
+
+### What 1.0.196 changed
+
+- **A restore reads the avatar id out of the .vrca and warns before it uploads.** VRChat bakes the
+  avatar id into a bundle, so a file copied from an avatar still names that avatar, and a restore
+  creates a **new** avatar with a new id. VRChat's client refuses a bundle that names a different
+  avatar - "Security checks failed", fallback model - which is what the reader saw. Verified on the
+  reader's own backups: `8ki_uwu` carries `avtr_691cd191-…`, `55-_uwu` carries
+  `avtr_b3058c6a-…` (index) and the copy restored as `avtr_1d01b6f1-…` failed that way.
+  `Services/AvatarBundleReader.cs` reads the UnityFS block table and the first blocks, decoding LZ4
+  and raw LZMA1; `Services/LzmaDecoder.cs` is the reference decoder ported to C#. The reader decodes
+  at most `ScanLimitBytes` (64 MB) of a bundle, on the pool, cached per path+size+mtime at about
+  1.2 s per large avatar. Step 4 shows the id, or a red warning naming both ids. **It warns, it does
+  not block**, and **the app cannot patch a bundle**: the other uploader rebuilds it for the new id
+  and SDK with `ubzig hot-swap <bundle> <new-id> <unity-revision> <vrcsdk-version>`. Do not tell a
+  reader an unpatched restored copy will load.
+- **A hand-picked .vrca is declared PC or Quest.** The platform came only from the file name (a backup
+  writes "(PC)"/"(Quest)"), so a file from anywhere else was guessed. Step "More options -> The
+  bundle file" has a PC / Quest choice (`ReuploadBundleIsPc`/`ReuploadBundleIsQuest`), defaulted from
+  the saved slot and then the file name, and `UploadBundleAsAvatarAsync` sends that value as
+  `primaryPlatform`. **Do not read the platform back from the name only.**
+- **Choosing an account in the restore window signs it in there.** The "Into" picker only selected a
+  row; the stored session was switched from the Accounts page, and a failure appeared only there, so
+  a pick looked like nothing happened. `DropDownClosed` calls `ReuploadDestinationPicked`, which runs
+  `MultiAccountViewModel.SwitchAccountCommand`, and step 2 shows `IsBusy` and `MultiAccountViewModel`'s
+  `ErrorMessage` inline (`HasError`). A switched session keeps the chosen backup and moves the pick to
+  the account that is signed in now; the destination list also drops a second row with the same name.
+- **A cross-account bulk restore says what it is about to do.** `ReuploadRestorePlanText` adds that the
+  bundles were built for the original avatars, so VRChat's check can still refuse the copies.
+- **Tests: 1324.** `AvatarBundleReaderTests` reads a raw-LZMA and an LZ4 fixture bundle, refuses a
+  non-bundle without guessing, and requires a whole GUID after `avtr_`.
 
 ### What 1.0.195 changed
 

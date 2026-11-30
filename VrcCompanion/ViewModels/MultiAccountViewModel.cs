@@ -136,8 +136,17 @@ public sealed class MultiAccountViewModel : ViewModelBase
     public string? ErrorMessage
     {
         get => _errorMessage;
-        set => SetProperty(ref _errorMessage, value);
+        set
+        {
+            if (SetProperty(ref _errorMessage, value))
+            {
+                OnPropertyChanged(nameof(HasError));
+            }
+        }
     }
+
+    /// <summary>Shown inline where a sign-in is offered, not only on the Accounts page.</summary>
+    public bool HasError => !string.IsNullOrWhiteSpace(_errorMessage);
 
     public bool IsBusy
     {

@@ -2229,10 +2229,15 @@ public sealed partial class MainViewModel
                 skipped.Add($"{already:N0} already on {accountName}");
             }
 
+            var crossAccount = !string.IsNullOrWhiteSpace(_reuploadBackup.AccountId) &&
+                               !string.Equals(_reuploadBackup.AccountId, accountId, StringComparison.Ordinal);
             return (skipped.Count == 0
                        ? $"Makes {ready:N0} new avatars on {accountName} - every saved avatar has a bundle and a picture."
                        : $"Makes {ready:N0} new avatars on {accountName} and skips {string.Join(", ", skipped)} of {total:N0}.") +
-                   " They are made a few seconds apart so VRChat's upload rate limit is not hit.";
+                   " They are made a few seconds apart so VRChat's upload rate limit is not hit." +
+                   (crossAccount
+                       ? " The bundles were built for the original avatars, so VRChat's security check can still refuse a copy: it names the avatar it came from."
+                       : string.Empty);
         }
     }
 
@@ -2450,6 +2455,12 @@ public sealed partial class MainViewModel
     private bool _isBundleUploading;
     private string _reuploadBundleStatus = string.Empty;
     private CancellationTokenSource? _bundleUpload;
+    private string _reuploadBundlePlatform = VrcFileUpload.PcPlatform;
+    private string _reuploadBundleIdentityText = string.Empty;
+    private bool _reuploadBundleIdentityIsWarning;
+    private CancellationTokenSource? _bundleIdentityCheck;
+    private readonly Dictionary<string, AvatarBundleIdentity> _bundleIdentityCache =
+        new(StringComparer.OrdinalIgnoreCase);
 
     public string ReuploadBundlePath
     {
@@ -2462,6 +2473,7 @@ public sealed partial class MainViewModel
                 OnPropertyChanged(nameof(ReuploadBundleText));
                 OnPropertyChanged(nameof(CanUploadBundle));
                 UploadBundleAsAvatarCommand.RaiseCanExecuteChanged();
+                QueueBundleIdentityCheck();
             }
         }
     }
@@ -2486,6 +2498,172 @@ public sealed partial class MainViewModel
             var info = new FileInfo(_reuploadBundlePath);
             return $"{Path.GetFileName(_reuploadBundlePath)} · {info.Length / (1024d * 1024d):N1} MB";
         }
+    }
+
+    // ---------------------------------------- which avatar the 3D file was built for
+    // VRChat bakes the avatar id into a bundle, so a file copied from an avatar still
+    // carries that avatar's id. A restore makes a new avatar with a new id, and VRChat
+    // refuses to load a bundle that names a different avatar as "Security checks failed",
+    // which is exactly what a restored copy of another account's file does.
+
+    /// <summary>The format the chosen .vrca is sent as; a file name is only a guess.</summary>
+    public string ReuploadBundlePlatform
+    {
+        get => _reuploadBundlePlatform;
+        private set
+        {
+            if (SetProperty(ref _reuploadBundlePlatform, value))
+            {
+                OnPropertyChanged(nameof(ReuploadBundleIsPc));
+                OnPropertyChanged(nameof(ReuploadBundleIsQuest));
+                OnPropertyChanged(nameof(ReuploadBundlePlatformText));
+            }
+        }
+    }
+
+    public bool ReuploadBundleIsPc
+    {
+        get => !VrcFileUpload.IsAndroidPlatform(_reuploadBundlePlatform);
+        set
+        {
+            if (value)
+            {
+                ReuploadBundlePlatform = VrcFileUpload.PcPlatform;
+            }
+        }
+    }
+
+    public bool ReuploadBundleIsQuest
+    {
+        get => VrcFileUpload.IsAndroidPlatform(_reuploadBundlePlatform);
+        set
+        {
+            if (value)
+            {
+                ReuploadBundlePlatform = VrcFileUpload.AndroidPlatform;
+            }
+        }
+    }
+
+    public string ReuploadBundlePlatformText => VrcFileUpload.IsAndroidPlatform(_reuploadBundlePlatform)
+        ? "Sent to VRChat as a Quest (Android) build."
+        : "Sent to VRChat as a PC (Windows) build.";
+
+    /// <summary>What the chosen file says about the avatar it was built for.</summary>
+    public string ReuploadBundleIdentityText
+    {
+        get => _reuploadBundleIdentityText;
+        private set => SetProperty(ref _reuploadBundleIdentityText, value);
+    }
+
+    /// <summary>True when the file belongs to a different avatar, which VRChat will refuse.</summary>
+    public bool ReuploadBundleIdentityIsWarning
+    {
+        get => _reuploadBundleIdentityIsWarning;
+        private set => SetProperty(ref _reuploadBundleIdentityIsWarning, value);
+    }
+
+    /// <summary>Reads the chosen bundle off the UI thread and describes what it carries.</summary>
+    private void QueueBundleIdentityCheck()
+    {
+        _bundleIdentityCheck?.Cancel();
+        _bundleIdentityCheck?.Dispose();
+        _bundleIdentityCheck = null;
+
+        var path = _reuploadBundlePath;
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        {
+            ReuploadBundleIdentityIsWarning = false;
+            ReuploadBundleIdentityText = string.Empty;
+            return;
+        }
+
+        ReuploadBundleIdentityIsWarning = false;
+        ReuploadBundleIdentityText = "Reading the avatar id inside this 3D file…";
+        var request = new CancellationTokenSource();
+        _bundleIdentityCheck = request;
+        _ = DescribeBundleIdentityAsync(path, CurrentReupload?.Id ?? string.Empty, request);
+    }
+
+    private async Task DescribeBundleIdentityAsync(string path, string expectedId, CancellationTokenSource request)
+    {
+        AvatarBundleIdentity identity;
+        try
+        {
+            identity = await Task.Run(() => ReadBundleIdentity(path), request.Token).ConfigureAwait(true);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            // An unobserved task exception can end the process once it is finalized.
+            identity = new AvatarBundleIdentity(null, null, ex.Message);
+        }
+
+        if (!ReferenceEquals(request, _bundleIdentityCheck) || request.IsCancellationRequested)
+        {
+            return;
+        }
+
+        ApplyBundleIdentity(identity, expectedId);
+    }
+
+    /// <summary>A file is read once per version of it; browsing back and forth is not a re-read.</summary>
+    private AvatarBundleIdentity ReadBundleIdentity(string path)
+    {
+        var info = new FileInfo(path);
+        var key = $"{info.FullName}|{info.Length}|{info.LastWriteTimeUtc.Ticks}";
+        lock (_bundleIdentityCache)
+        {
+            if (_bundleIdentityCache.TryGetValue(key, out var cached))
+            {
+                return cached;
+            }
+        }
+
+        var identity = AvatarBundleReader.Read(path);
+        lock (_bundleIdentityCache)
+        {
+            if (_bundleIdentityCache.Count > 64)
+            {
+                _bundleIdentityCache.Clear();
+            }
+
+            _bundleIdentityCache[key] = identity;
+        }
+
+        return identity;
+    }
+
+    private void ApplyBundleIdentity(AvatarBundleIdentity identity, string expectedId)
+    {
+        if (string.IsNullOrWhiteSpace(identity.AvatarId))
+        {
+            ReuploadBundleIdentityIsWarning = false;
+            ReuploadBundleIdentityText =
+                "The avatar id inside this 3D file could not be read: " + identity.Note +
+                " That alone does not mean there is a problem, so the restore can still be tried.";
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(expectedId) &&
+            !string.Equals(identity.AvatarId, expectedId, StringComparison.OrdinalIgnoreCase))
+        {
+            ReuploadBundleIdentityIsWarning = true;
+            ReuploadBundleIdentityText =
+                $"This 3D file was built for {identity.AvatarId}, not for this saved avatar ({expectedId}). " +
+                "VRChat refuses to load a bundle that belongs to another avatar - \"Security checks failed\" - " +
+                "so a restore from this file would make an avatar you cannot wear.";
+            return;
+        }
+
+        ReuploadBundleIdentityIsWarning = false;
+        ReuploadBundleIdentityText = string.IsNullOrWhiteSpace(expectedId)
+            ? $"This 3D file carries {identity.AvatarId}, the id of the avatar it was built for."
+            : $"This 3D file carries {identity.AvatarId}, the id of the avatar it was built for, and that matches this saved avatar. " +
+              "A copy restored onto an account is a new avatar with a new id, so VRChat's own security check can still refuse it.";
     }
 
     // ------------------------------------------ a new name or picture for one restore
@@ -2678,6 +2856,8 @@ public sealed partial class MainViewModel
         }
 
         ReuploadBundlePath = dialog.FileName;
+        ReuploadBundlePlatform = VrcFileUpload.PlatformForBundleFile(
+            dialog.FileName, _reuploadBundlePlatform);
         ReuploadBundleStatus = ReuploadAccountMatches
             ? "Ready. The bundle is uploaded to the signed-in account and becomes a new avatar."
             : ReuploadTarget is null
@@ -2701,6 +2881,20 @@ public sealed partial class MainViewModel
             { HasQuestBundle: true } => item.QuestBundlePath,
             _ => string.Empty
         };
+
+        // The slot a saved bundle came from says which platform it is; a file name is
+        // only a fallback, and a hand-picked file keeps the choice the reader made.
+        if (item is not null)
+        {
+            ReuploadBundlePlatform = item switch
+            {
+                { HasBundle: true } => VrcFileUpload.PlatformForBundleFile(
+                    item.BundlePath, VrcFileUpload.PcPlatform),
+                { HasQuestBundle: true } => VrcFileUpload.PlatformForBundleFile(
+                    item.QuestBundlePath, VrcFileUpload.AndroidPlatform),
+                _ => _reuploadBundlePlatform
+            };
+        }
 
         // The name box starts from the avatar on screen, so a custom name never carries
         // over from the previous one.
@@ -3080,11 +3274,13 @@ public sealed partial class MainViewModel
         var imagePath = RestoreImagePath;
         var bundle = ReuploadBundlePath;
 
-        // The bundle file itself says which platform it is: a backup names its files
-        // "(PC)" and "(Quest)", so a Quest-only avatar is not uploaded as a PC build.
-        var primaryPlatform = VrcFileUpload.PlatformForBundleFile(
-            bundle,
-            item.HasBundle ? VrcFileUpload.PcPlatform : VrcFileUpload.AndroidPlatform);
+        // The platform is the reader's own choice (PC or Quest), defaulted from the file
+        // name and the slot the bundle was saved in, so a Quest build is not sent as PC.
+        var primaryPlatform = VrcFileUpload.IsPcPlatform(_reuploadBundlePlatform) ||
+                              VrcFileUpload.IsAndroidPlatform(_reuploadBundlePlatform)
+            ? _reuploadBundlePlatform
+            : VrcFileUpload.PlatformForBundleFile(
+                bundle, item.HasBundle ? VrcFileUpload.PcPlatform : VrcFileUpload.AndroidPlatform);
         var questBundle = VrcFileUpload.IsAndroidPlatform(primaryPlatform) ||
                           !item.HasQuestBundle ||
                           string.Equals(item.QuestBundlePath, bundle, StringComparison.OrdinalIgnoreCase)
@@ -3228,6 +3424,27 @@ public sealed partial class MainViewModel
 
     /// <summary>The "sign in as this account" shortcut, only when it would change anything.</summary>
     public bool ShowReuploadSignIn => ReuploadTarget is not null && !ReuploadAccountMatches;
+
+    /// <summary>
+    /// Signs in the account picked in step 2, from inside the restore window. The
+    /// Accounts page did this too, but a failure appeared only over there, so a pick in
+    /// this list looked like it did nothing.
+    /// </summary>
+    public void ReuploadDestinationPicked()
+    {
+        var target = ReuploadTarget;
+        if (target is null || ReuploadAccountMatches || MultiAccountViewModel is null ||
+            MultiAccountViewModel.IsBusy)
+        {
+            return;
+        }
+
+        MultiAccountViewModel.ErrorMessage = null;
+        if (MultiAccountViewModel.SwitchAccountCommand.CanExecute(target.AccountId))
+        {
+            MultiAccountViewModel.SwitchAccountCommand.Execute(target.AccountId);
+        }
+    }
 
     public AsyncRelayCommand BackupFriendsCommand { get; private set; } = null!;
     public AsyncRelayCommand RestoreFriendsCommand { get; private set; } = null!;
@@ -4083,12 +4300,17 @@ public sealed partial class MainViewModel
         ReuploadDestinations.Clear();
         var signedIn = CurrentUser?.Id;
         var seenIds = new HashSet<string>(StringComparer.Ordinal);
+        var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (CurrentUser is not null && !string.IsNullOrWhiteSpace(signedIn))
         {
             // First, always: it is the one place a restore can go right now.
             ReuploadDestinations.Add(new ReuploadAccountOption(
                 CurrentUser.Id, CurrentUser.DisplayName ?? string.Empty, IsSignedIn: true));
             seenIds.Add(CurrentUser.Id);
+            if (!string.IsNullOrWhiteSpace(CurrentUser.DisplayName))
+            {
+                seenNames.Add(CurrentUser.DisplayName);
+            }
         }
 
         if (MultiAccountViewModel?.Accounts is { } accounts)
@@ -4096,6 +4318,13 @@ public sealed partial class MainViewModel
             foreach (var account in accounts)
             {
                 if (string.IsNullOrWhiteSpace(account.Id) || !seenIds.Add(account.Id))
+                {
+                    continue;
+                }
+
+                // The saved list can name one account twice (a row stored before its id was
+                // known), which listed "chebe · signed in" twice in the picker.
+                if (!string.IsNullOrWhiteSpace(account.DisplayName) && !seenNames.Add(account.DisplayName))
                 {
                     continue;
                 }

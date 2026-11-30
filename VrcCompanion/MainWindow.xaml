@@ -3124,10 +3124,26 @@
                                                                       SelectedItem="{Binding ReuploadTarget, Mode=TwoWay}"
                                                                       DisplayMemberPath="Label"
                                                                       Margin="0,0,0,4"
-                                                                      MinHeight="32" />
+                                                                      MinHeight="32"
+                                                                      DropDownClosed="OnReuploadDestinationClosed" />
                                                             <TextBlock Text="{Binding ReuploadTargetText}"
                                                                        Style="{StaticResource MutedText}"
                                                                        TextWrapping="Wrap" />
+                                                            <TextBlock Text="Picking a saved account here signs it in, so the restore never has to leave this window."
+                                                                       Style="{StaticResource MutedText}"
+                                                                       FontSize="9.5"
+                                                                       TextWrapping="Wrap"
+                                                                       Margin="0,4,0,0" />
+                                                            <TextBlock Text="Signing that account in…"
+                                                                       Style="{StaticResource MutedText}"
+                                                                       TextWrapping="Wrap"
+                                                                       Margin="0,6,0,0"
+                                                                       Visibility="{Binding MultiAccountViewModel.IsBusy, Converter={StaticResource BoolToVis}}" />
+                                                            <TextBlock Text="{Binding MultiAccountViewModel.ErrorMessage}"
+                                                                       Foreground="{StaticResource ErrorTextBrush}"
+                                                                       TextWrapping="Wrap"
+                                                                       Margin="0,6,0,0"
+                                                                       Visibility="{Binding MultiAccountViewModel.HasError, Converter={StaticResource BoolToVis}}" />
                                                             <Button Style="{StaticResource SecondaryButton}"
                                                                     Content="Sign in to this account"
                                                                     HorizontalAlignment="Left"
@@ -3267,6 +3283,22 @@
                                                                        Foreground="{StaticResource AccentHoverBrush}"
                                                                        TextWrapping="Wrap"
                                                                        Margin="0,0,0,8" />
+
+                                                            <!-- What the chosen .vrca says about the avatar it was built for: a
+                                                                 bundle copied from another avatar names that avatar, and VRChat will
+                                                                 refuse to load the new one. This is a warning, not a block. -->
+                                                            <TextBlock Text="{Binding ReuploadBundleIdentityText}"
+                                                                       Style="{StaticResource MutedText}"
+                                                                       FontSize="10.5"
+                                                                       TextWrapping="Wrap"
+                                                                       Margin="0,0,0,8"
+                                                                       Visibility="{Binding ReuploadBundleIdentityIsWarning, Converter={StaticResource InverseBoolToVis}}" />
+                                                            <TextBlock Text="{Binding ReuploadBundleIdentityText}"
+                                                                       Foreground="{StaticResource ErrorTextBrush}"
+                                                                       FontSize="10.5"
+                                                                       TextWrapping="Wrap"
+                                                                       Margin="0,0,0,8"
+                                                                       Visibility="{Binding ReuploadBundleIdentityIsWarning, Converter={StaticResource BoolToVis}}" />
                                                             <WrapPanel>
                                                                 <Button Style="{StaticResource PrimaryButton}"
                                                                         Content="Restore this avatar"
@@ -3363,6 +3395,22 @@
                                                                            Style="{StaticResource MutedText}"
                                                                            TextWrapping="Wrap"
                                                                            Margin="0,2,0,0" />
+                                                                <TextBlock Text="This file is"
+                                                                           Style="{StaticResource FieldLabel}"
+                                                                           FontSize="10"
+                                                                           Margin="0,8,0,4" />
+                                                                <StackPanel Orientation="Horizontal">
+                                                                    <RadioButton Content="PC (Windows)"
+                                                                                 IsChecked="{Binding ReuploadBundleIsPc}"
+                                                                                 Margin="0,0,14,0" />
+                                                                    <RadioButton Content="Quest (Android)"
+                                                                                 IsChecked="{Binding ReuploadBundleIsQuest}" />
+                                                                </StackPanel>
+                                                                <TextBlock Text="{Binding ReuploadBundlePlatformText}"
+                                                                           Style="{StaticResource MutedText}"
+                                                                           FontSize="9.5"
+                                                                           TextWrapping="Wrap"
+                                                                           Margin="0,4,0,0" />
                                                                 <CheckBox Content="List restored avatars as public"
                                                                           Style="{StaticResource FriendlyCheckBox}"
                                                                           IsChecked="{Binding ReuploadBundlePublic}"
