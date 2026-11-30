@@ -132,6 +132,33 @@ public sealed class Avatar : INotifyPropertyChanged
     [JsonPropertyName("hasSecurityChecksFailed")]
     public bool HasSecurityChecksFailedFromApi { get; set; }
 
+    private string _bundleSaveNote = string.Empty;
+
+    /// <summary>
+    /// What the card's own save-bundle button last did. The status line lives in the page
+    /// header, which is off-screen once the grid is scrolled, so the card says it too.
+    /// </summary>
+    [JsonIgnore]
+    public string BundleSaveNote
+    {
+        get => _bundleSaveNote;
+        set
+        {
+            var text = value ?? string.Empty;
+            if (string.Equals(_bundleSaveNote, text, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            _bundleSaveNote = text;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(BundleSaveNote)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HasBundleSaveNote)));
+        }
+    }
+
+    [JsonIgnore]
+    public bool HasBundleSaveNote => !string.IsNullOrWhiteSpace(BundleSaveNote);
+
     /// <summary>Saved by the app in its own unlimited Local slot, not by VRChat.</summary>
     [JsonIgnore]
     public bool IsLocalFavorite
