@@ -12,7 +12,7 @@ newer SDK may be the local default: to check SDK 8 compatibility, write a `globa
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.196**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.197**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -128,6 +128,31 @@ file inline and never freed it.
 
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
+
+### What 1.0.197 changed
+
+- **The restore window's account picker switches the session itself.** It used to run
+  `MultiAccountViewModel.SwitchAccountCommand`, whose busy flag and error only appeared on the
+  Accounts page, so a pick in the popup looked like nothing happened. `MultiAccountViewModel` now
+  has one public `SwitchToAccountAsync(id)` returning whether it switched (the command wraps it too,
+  so both pages take the same path), and `MainViewModel.SwitchReuploadAccountCommand` awaits it and
+  shows `ReuploadSwitchStatus` in step 2. The `DropDownClosed` handler and the button both call it.
+  **Do not delegate a visible action to another page's command without surfacing its state.**
+- **A restore refuses to make a second avatar with a name the account already has.**
+  `UploadBundleAsAvatarAsync` checks `UploadedAvatarSnapshot.WasRestoredOn(accountId, backupAccountId)`
+  first (the backup's own record, which works without the library) and then the loaded/cached own
+  list by name; `ReuploadAllowDuplicate` ("Add another copy") is the documented opt-out. Two
+  "55-_uwu" copies on one account is what pressing Restore twice used to do.
+- **An uploaded avatar can be renamed, re-pictured or deleted from its card.** The detail panel's
+  "Edit this avatar" card is shown only for `SelectedAvatar.IsOwnedByCurrentUser` and offers
+  `RenameSelectedAvatarCommand` (through `UpdateAvatarAsync`, same name rules as an upload),
+  `UploadSelectedAvatarPictureCommand` (`UploadAvatarImageAsync`, then the record is re-read), and
+  `DeleteSelectedAvatarCommand`, which arms on the first press and deletes on the second.
+  `VrcApiClient.DeleteAvatarAsync` sends `DELETE avatars/{id}`, treats a 404 as done, and clears the
+  avatar caches. A delete from the library saves `AvatarLibraryCache` only when `LibraryComplete`, so
+  a partial list never replaces the disk copy.
+- **Tests: 1328.** `AvatarEditTests` pins the delete request and its path, a 404 counted as deleted,
+  no request for an empty id, and a rename sending the cleaned name.
 
 ### What 1.0.196 changed
 

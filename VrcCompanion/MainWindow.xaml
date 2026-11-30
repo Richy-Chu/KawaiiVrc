@@ -3134,25 +3134,25 @@
                                                                        FontSize="9.5"
                                                                        TextWrapping="Wrap"
                                                                        Margin="0,4,0,0" />
-                                                            <TextBlock Text="Signing that account in…"
-                                                                       Style="{StaticResource MutedText}"
-                                                                       TextWrapping="Wrap"
-                                                                       Margin="0,6,0,0"
-                                                                       Visibility="{Binding MultiAccountViewModel.IsBusy, Converter={StaticResource BoolToVis}}" />
-                                                            <TextBlock Text="{Binding MultiAccountViewModel.ErrorMessage}"
-                                                                       Foreground="{StaticResource ErrorTextBrush}"
-                                                                       TextWrapping="Wrap"
-                                                                       Margin="0,6,0,0"
-                                                                       Visibility="{Binding MultiAccountViewModel.HasError, Converter={StaticResource BoolToVis}}" />
                                                             <Button Style="{StaticResource SecondaryButton}"
                                                                     Content="Sign in to this account"
                                                                     HorizontalAlignment="Left"
                                                                     Padding="11,5"
                                                                     FontSize="10.5"
                                                                     Margin="0,6,0,0"
-                                                                    Command="{Binding MultiAccountViewModel.SwitchAccountCommand}"
-                                                                    CommandParameter="{Binding ReuploadTarget.AccountId}"
+                                                                    Command="{Binding SwitchReuploadAccountCommand}"
                                                                     Visibility="{Binding ShowReuploadSignIn, Converter={StaticResource BoolToVis}}" />
+                                                            <TextBlock Text="Signing in…"
+                                                                       Style="{StaticResource MutedText}"
+                                                                       FontSize="10"
+                                                                       TextWrapping="Wrap"
+                                                                       Margin="0,6,0,0"
+                                                                       Visibility="{Binding IsReuploadSwitching, Converter={StaticResource BoolToVis}}" />
+                                                            <TextBlock Text="{Binding ReuploadSwitchStatus}"
+                                                                       FontSize="10.5"
+                                                                       Foreground="{StaticResource AccentHoverBrush}"
+                                                                       TextWrapping="Wrap"
+                                                                       Margin="0,6,0,0" />
                                                         </StackPanel>
                                                     </Border>
 
@@ -3283,6 +3283,10 @@
                                                                        Foreground="{StaticResource AccentHoverBrush}"
                                                                        TextWrapping="Wrap"
                                                                        Margin="0,0,0,8" />
+                                                            <CheckBox Style="{StaticResource FriendlyCheckBox}"
+                                                                      Content="Add another copy even if this account already has one with this name"
+                                                                      IsChecked="{Binding ReuploadAllowDuplicate}"
+                                                                      Margin="0,0,0,8" />
 
                                                             <!-- What the chosen .vrca says about the avatar it was built for: a
                                                                  bundle copied from another avatar names that avatar, and VRChat will
@@ -13680,6 +13684,62 @@
                                             <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding AvatarViewModel.SelectedAvatar.PictureSource}" FontSize="11" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,4,0,0"
                                                        Visibility="{Binding AvatarViewModel.SelectedAvatar.HasPictureSource, Converter={StaticResource BoolToVis}}" />
                                         </Grid>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- Only the account that uploaded this avatar may change it. Renaming,
+                                     a new picture and deleting are the three things VRChat's own API
+                                     allows on an avatar record; the 3D bundle is not touched. -->
+                                <Border Background="{StaticResource InputBrush}"
+                                        CornerRadius="12"
+                                        Padding="16"
+                                        Margin="0,14,0,0"
+                                        Visibility="{Binding AvatarViewModel.SelectedAvatar.IsOwnedByCurrentUser, Converter={StaticResource BoolToVis}}">
+                                    <StackPanel>
+                                        <TextBlock Text="Edit this avatar" Style="{StaticResource FieldLabel}" />
+                                        <TextBlock Text="You uploaded it, so its name, its picture and whether it stays on your account are yours to change."
+                                                   FontSize="11"
+                                                   Foreground="{StaticResource MutedBrush}"
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,3,0,8" />
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBox Style="{StaticResource InputBox}"
+                                                     Text="{Binding AvatarViewModel.AvatarEditName, UpdateSourceTrigger=PropertyChanged}"
+                                                     MaxLength="120"
+                                                     MinHeight="32"
+                                                     Margin="0,0,8,0" />
+                                            <Button Grid.Column="1"
+                                                    Style="{StaticResource SecondaryButton}"
+                                                    Content="Rename"
+                                                    Padding="12,5"
+                                                    Command="{Binding AvatarViewModel.RenameSelectedAvatarCommand}" />
+                                        </Grid>
+                                        <WrapPanel Margin="0,8,0,0">
+                                            <Button Style="{StaticResource SecondaryButton}"
+                                                    Content="Choose a new PNG…"
+                                                    Padding="12,5"
+                                                    Margin="0,0,8,0"
+                                                    Command="{Binding AvatarViewModel.UploadSelectedAvatarPictureCommand}" />
+                                            <Button Style="{StaticResource GhostButton}"
+                                                    Content="{Binding AvatarViewModel.AvatarDeleteButtonText}"
+                                                    Padding="12,5"
+                                                    Foreground="{StaticResource ErrorTextBrush}"
+                                                    Command="{Binding AvatarViewModel.DeleteSelectedAvatarCommand}" />
+                                        </WrapPanel>
+                                        <TextBlock Text="{Binding AvatarViewModel.AvatarEditStatus}"
+                                                   FontSize="10.5"
+                                                   Foreground="{StaticResource MutedBrush}"
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,8,0,0" />
+                                        <TextBlock Text="Deleting removes the avatar from your VRChat account for good. It is two presses so a slip does not cost you one."
+                                                   FontSize="9.5"
+                                                   Foreground="{StaticResource DimBrush}"
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,4,0,0" />
                                     </StackPanel>
                                 </Border>
                             </StackPanel>

@@ -196,6 +196,8 @@ public sealed partial class MainViewModel
         ApplyAvatarUploadCommand = Track(new AsyncRelayCommand(RestoreAvatarAsync, () => CanApplyAvatarUpload));
         ChooseReuploadBundleCommand = Track(new RelayCommand(ChooseReuploadBundle));
         UploadBundleAsAvatarCommand = Track(new AsyncRelayCommand(UploadBundleAsAvatarAsync, () => CanUploadBundle));
+        SwitchReuploadAccountCommand = Track(new AsyncRelayCommand(
+            SwitchReuploadAccountAsync, () => ShowReuploadSignIn && !IsReuploadSwitching));
         CancelBundleUploadCommand = Track(new RelayCommand(CancelBundleUpload, () => IsBundleUploading));
         SaveCurrentBundleCommand = Track(new AsyncRelayCommand(SaveCurrentBundleAsync, () => !IsBundleUploading && CurrentReupload is not null));
         RestoreAllBundlesCommand = Track(new AsyncRelayCommand(RestoreAllBundlesAsync, () => !IsBundleUploading && !IsBusy && HasReuploadItems));
@@ -3287,6 +3289,20 @@ public sealed partial class MainViewModel
             ? null
             : item.QuestBundlePath;
 
+        // A restore pressed twice made two avatars with the same name on the account, which
+        // looks like a bug in the app. The backup remembers which accounts this avatar was
+        // already created on, and the library catches one restored before that was recorded.
+        var alreadyHere = item.WasRestoredOn(CurrentUser?.Id, _reuploadBackup?.AccountId);
+        if (!ReuploadAllowDuplicate && (alreadyHere || AccountHasAvatarNamed(name)))
+        {
+            ReuploadBundleStatus = alreadyHere
+                ? $"\"{item.Title}\" was already restored on {ReuploadTarget?.DisplayName ?? "this account"}. " +
+                  "Tick \"Add another copy\" below to make a second one."
+                : $"{ReuploadTarget?.DisplayName ?? "This account"} already has an avatar called \"{name}\". " +
+                  "Restoring now would make a second copy. Tick \"Add another copy\" below to do that, or type a different name above.";
+            return;
+        }
+
         IsBundleUploading = true;
         _bundleUpload = new CancellationTokenSource();
         ReuploadBundleStatus = "Preparing the bundle…";
@@ -3400,6 +3416,7 @@ public sealed partial class MainViewModel
                 OnPropertyChanged(nameof(CanUploadBundle));
                 ApplyAvatarUploadCommand.RaiseCanExecuteChanged();
                 UploadBundleAsAvatarCommand.RaiseCanExecuteChanged();
+                SwitchReuploadAccountCommand?.RaiseCanExecuteChanged();
             }
         }
     }
@@ -3426,24 +3443,111 @@ public sealed partial class MainViewModel
     public bool ShowReuploadSignIn => ReuploadTarget is not null && !ReuploadAccountMatches;
 
     /// <summary>
-    /// Signs in the account picked in step 2, from inside the restore window. The
-    /// Accounts page did this too, but a failure appeared only over there, so a pick in
-    /// this list looked like it did nothing.
+    /// Signs in the account picked in step 2, from inside the restore window, and says what
+    /// happened right there. It used to run the Accounts page's command, whose busy flag and
+    /// error only showed over there, so a pick in this list looked like it did nothing.
     /// </summary>
     public void ReuploadDestinationPicked()
     {
+        if (ReuploadAccountMatches)
+        {
+            ReuploadSwitchStatus = string.Empty;
+            return;
+        }
+
+        if (SwitchReuploadAccountCommand.CanExecute(null))
+        {
+            SwitchReuploadAccountCommand.Execute(null);
+        }
+        else if (ReuploadTarget is not null)
+        {
+            ReuploadSwitchStatus = $"Choose a saved account first, or use the Accounts page to sign in as {ReuploadTarget.DisplayName}.";
+        }
+    }
+
+    private string _reuploadSwitchStatus = string.Empty;
+    private bool _reuploadSwitchBusy;
+    private bool _reuploadAllowDuplicate;
+
+    /// <summary>The result of the sign-in started from step 2, in the window that started it.</summary>
+    public string ReuploadSwitchStatus
+    {
+        get => _reuploadSwitchStatus;
+        private set => SetProperty(ref _reuploadSwitchStatus, value);
+    }
+
+    public bool IsReuploadSwitching
+    {
+        get => _reuploadSwitchBusy;
+        private set
+        {
+            if (SetProperty(ref _reuploadSwitchBusy, value))
+            {
+                SwitchReuploadAccountCommand.RaiseCanExecuteChanged();
+            }
+        }
+    }
+
+    /// <summary>A second avatar with the same name is rarely wanted, so it is opt-in.</summary>
+    public bool ReuploadAllowDuplicate
+    {
+        get => _reuploadAllowDuplicate;
+        set => SetProperty(ref _reuploadAllowDuplicate, value);
+    }
+
+    public AsyncRelayCommand SwitchReuploadAccountCommand { get; private set; } = null!;
+
+    private async Task SwitchReuploadAccountAsync()
+    {
         var target = ReuploadTarget;
-        if (target is null || ReuploadAccountMatches || MultiAccountViewModel is null ||
-            MultiAccountViewModel.IsBusy)
+        if (target is null || MultiAccountViewModel is null)
         {
             return;
         }
 
-        MultiAccountViewModel.ErrorMessage = null;
-        if (MultiAccountViewModel.SwitchAccountCommand.CanExecute(target.AccountId))
+        if (ReuploadAccountMatches)
         {
-            MultiAccountViewModel.SwitchAccountCommand.Execute(target.AccountId);
+            ReuploadSwitchStatus = $"You are already signed in as {target.DisplayName}.";
+            return;
         }
+
+        IsReuploadSwitching = true;
+        ReuploadSwitchStatus = $"Signing in as {target.DisplayName}…";
+        try
+        {
+            var switched = await MultiAccountViewModel.SwitchToAccountAsync(target.AccountId).ConfigureAwait(true);
+            if (switched)
+            {
+                ReuploadSwitchStatus = $"Signed in as {MultiAccountViewModel.ActiveAccountLabel}. Step 2 now restores into it.";
+                ReuploadUploadStatus = string.Empty;
+            }
+            else
+            {
+                ReuploadSwitchStatus = MultiAccountViewModel.ErrorMessage ??
+                                       $"Could not sign in as {target.DisplayName}.";
+            }
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException)
+        {
+            ReuploadSwitchStatus = "Could not switch accounts: " + ex.Message;
+        }
+        finally
+        {
+            IsReuploadSwitching = false;
+        }
+    }
+
+    /// <summary>Whether the signed-in account already has an avatar with this name.</summary>
+    private bool AccountHasAvatarNamed(string name)
+    {
+        IReadOnlyList<Avatar>? avatars = AvatarViewModel?.LoadedLibrary;
+        if (avatars is null || avatars.Count == 0)
+        {
+            avatars = _api.TryGetCachedOwnAvatars(out var cached) ? cached : null;
+        }
+
+        return avatars?.Any(avatar =>
+            string.Equals(avatar.Name?.Trim(), name, StringComparison.OrdinalIgnoreCase)) == true;
     }
 
     public AsyncRelayCommand BackupFriendsCommand { get; private set; } = null!;
@@ -4363,6 +4467,7 @@ public sealed partial class MainViewModel
         OnPropertyChanged(nameof(CanUploadBundle));
         ApplyAvatarUploadCommand.RaiseCanExecuteChanged();
         UploadBundleAsAvatarCommand.RaiseCanExecuteChanged();
+        SwitchReuploadAccountCommand?.RaiseCanExecuteChanged();
     }
 
     /// <summary>

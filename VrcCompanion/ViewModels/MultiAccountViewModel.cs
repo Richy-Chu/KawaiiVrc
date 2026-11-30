@@ -69,7 +69,7 @@ public sealed class MultiAccountViewModel : ViewModelBase
 
         LoadAccountsCommand = new RelayCommand(RefreshAccounts);
         SwitchAccountCommand = new AsyncRelayCommand<string>(
-            SwitchAccountAsync,
+            id => SwitchToAccountAsync(id),
             id => !IsBusy && !string.IsNullOrWhiteSpace(id));
         // Always enabled: SaveCurrentAccount explains when nobody is signed in.
         AddAccountCommand = new RelayCommand(SaveCurrentAccount);
@@ -196,11 +196,16 @@ public sealed class MultiAccountViewModel : ViewModelBase
         RememberCurrentAccount(user);
     }
 
-    private async Task SwitchAccountAsync(string? accountId)
+    /// <summary>
+    /// Switches the signed-in session to a stored account. Shared with the restore window,
+    /// so a sign-in started there behaves exactly like the Accounts page. Returns whether
+    /// the switch happened; a failure is left in <see cref="ErrorMessage"/>.
+    /// </summary>
+    public async Task<bool> SwitchToAccountAsync(string? accountId)
     {
         if (string.IsNullOrWhiteSpace(accountId))
         {
-            return;
+            return false;
         }
 
         ErrorMessage = null;
@@ -212,7 +217,7 @@ public sealed class MultiAccountViewModel : ViewModelBase
             if (string.IsNullOrWhiteSpace(cookie))
             {
                 ErrorMessage = "That account has no saved session. Sign in with it and use \"Save current account\".";
-                return;
+                return false;
             }
 
             // Only skip the network round-trip when the signed-in user and the
@@ -224,14 +229,14 @@ public sealed class MultiAccountViewModel : ViewModelBase
             {
                 _accountService.SwitchToAccount(accountId);
                 RefreshAccounts();
-                return;
+                return true;
             }
 
             var user = await _api.SwitchSessionAsync(cookie);
             if (user is null)
             {
                 ErrorMessage = "That saved session has expired. Sign in with that account again to refresh it.";
-                return;
+                return false;
             }
 
             // VRChat may rotate the cookie during the switch. Store the fresh
@@ -245,6 +250,7 @@ public sealed class MultiAccountViewModel : ViewModelBase
             _accountService.SwitchToAccount(user.Id);
             RefreshAccounts();
             SessionSwitched?.Invoke(user);
+            return true;
         }
         catch (VrcApiException ex)
         {
@@ -267,6 +273,8 @@ public sealed class MultiAccountViewModel : ViewModelBase
         {
             IsBusy = false;
         }
+
+        return false;
     }
 
     private void RemoveAccount(string? accountId)

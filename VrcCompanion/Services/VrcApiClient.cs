@@ -3765,6 +3765,35 @@ public sealed class VrcApiClient : IDisposable
         return true;
     }
 
+    /// <summary>
+    /// Removes an avatar from the account that uploaded it. Only its owner may. VRChat
+    /// answers 404 for one that is already gone, which is the outcome the caller wanted.
+    /// </summary>
+    public async Task<bool> DeleteAvatarAsync(string avatarId, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(avatarId))
+        {
+            return false;
+        }
+
+        try
+        {
+            await SendApiAsync(
+                HttpMethod.Delete,
+                $"avatars/{Uri.EscapeDataString(avatarId)}",
+                null,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (VrcApiException ex) when (ex.StatusCode == 404)
+        {
+            // Already deleted: the record is gone either way.
+        }
+
+        _avatarCache.Remove(avatarId);
+        _ownAvatars = null;
+        return true;
+    }
+
     // ------------------------------------------------- avatar bundle upload
     // VRChat's web API can publish an avatar bundle itself: create a file, create a
     // version signed with BLAKE2b-256, upload the file and its signature as parts,

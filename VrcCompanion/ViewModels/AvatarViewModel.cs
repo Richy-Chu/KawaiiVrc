@@ -10,6 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Input;
 using System.Windows.Threading;
+using Microsoft.Win32;
 using VrcCompanion.Models;
 using VrcCompanion.Services;
 
@@ -80,6 +81,12 @@ public sealed class AvatarViewModel : ViewModelBase
         WearAvatarCommand = Track(new AsyncRelayCommand<string>(WearAvatarAsync, _ => !IsWearingAvatar));
         OpenAvatarDetailsCommand = Track(new RelayCommand<string>(OpenDetails));
         CloseAvatarDetailsCommand = Track(new RelayCommand(CloseAvatarDetails));
+        RenameSelectedAvatarCommand = Track(new AsyncRelayCommand(
+            RenameSelectedAvatarAsync, () => CanManageSelectedAvatar));
+        UploadSelectedAvatarPictureCommand = Track(new AsyncRelayCommand(
+            UploadSelectedAvatarPictureAsync, () => CanManageSelectedAvatar));
+        DeleteSelectedAvatarCommand = Track(new AsyncRelayCommand(
+            DeleteSelectedAvatarAsync, () => CanManageSelectedAvatar));
         ClearSearchCommand = Track(new RelayCommand(ClearSearch));
         ToggleFavoritesFilterCommand = Track(new RelayCommand(ToggleFavoritesFilter));
         OpenAvatarOnWebCommand = Track(new RelayCommand<string>(OpenAvatarOnWeb, id => !string.IsNullOrWhiteSpace(id)));
@@ -1578,6 +1585,7 @@ public sealed class AvatarViewModel : ViewModelBase
                 }
 
                 OnPropertyChanged(nameof(IsAvatarDetailsOpen));
+                ResetAvatarEditing(value);
             }
         }
     }
@@ -1629,6 +1637,225 @@ public sealed class AvatarViewModel : ViewModelBase
         SetReturnToProfile(false);
     }
 
+    // ---------------------------------------- editing an uploaded avatar
+    // An avatar belongs to the account that uploaded it, and only that account may rename
+    // it, give it a new picture, or delete it. These change the record on VRChat; none of
+    // them touches the 3D bundle, and a delete cannot be undone.
+
+    private string _avatarEditName = string.Empty;
+    private string? _avatarEditStatus;
+    private bool _avatarEditBusy;
+    private bool _avatarDeleteArmed;
+
+    /// <summary>True only for an avatar this account uploaded, and while nothing is saving.</summary>
+    public bool CanManageSelectedAvatar => SelectedAvatar?.IsOwnedByCurrentUser == true && !IsAvatarEditBusy;
+
+    /// <summary>The name the rename box holds.</summary>
+    public string AvatarEditName
+    {
+        get => _avatarEditName;
+        set => SetProperty(ref _avatarEditName, value);
+    }
+
+    public string? AvatarEditStatus
+    {
+        get => _avatarEditStatus;
+        private set => SetProperty(ref _avatarEditStatus, value);
+    }
+
+    public bool IsAvatarEditBusy
+    {
+        get => _avatarEditBusy;
+        private set
+        {
+            if (SetProperty(ref _avatarEditBusy, value))
+            {
+                OnPropertyChanged(nameof(CanManageSelectedAvatar));
+                RenameSelectedAvatarCommand.RaiseCanExecuteChanged();
+                UploadSelectedAvatarPictureCommand.RaiseCanExecuteChanged();
+                DeleteSelectedAvatarCommand.RaiseCanExecuteChanged();
+            }
+        }
+    }
+
+    /// <summary>A delete is two presses: the first arms it and says what the second does.</summary>
+    public bool AvatarDeleteArmed
+    {
+        get => _avatarDeleteArmed;
+        private set
+        {
+            if (SetProperty(ref _avatarDeleteArmed, value))
+            {
+                OnPropertyChanged(nameof(AvatarDeleteButtonText));
+            }
+        }
+    }
+
+    public string AvatarDeleteButtonText => AvatarDeleteArmed ? "Delete for good" : "Delete this avatar";
+
+    private void ResetAvatarEditing(Avatar? avatar)
+    {
+        AvatarEditName = avatar?.Name ?? string.Empty;
+        AvatarEditStatus = null;
+        AvatarDeleteArmed = false;
+        OnPropertyChanged(nameof(CanManageSelectedAvatar));
+        RenameSelectedAvatarCommand?.RaiseCanExecuteChanged();
+        UploadSelectedAvatarPictureCommand?.RaiseCanExecuteChanged();
+        DeleteSelectedAvatarCommand?.RaiseCanExecuteChanged();
+    }
+
+    private async Task RenameSelectedAvatarAsync()
+    {
+        var avatar = SelectedAvatar;
+        if (avatar is null || !avatar.IsOwnedByCurrentUser)
+        {
+            return;
+        }
+
+        var name = VrcFileUpload.SanitizeAvatarName(AvatarEditName);
+        if (string.Equals(name, avatar.Name, StringComparison.Ordinal))
+        {
+            AvatarEditStatus = "That is already its name.";
+            return;
+        }
+
+        IsAvatarEditBusy = true;
+        AvatarEditStatus = "Renaming…";
+        try
+        {
+            await _api.UpdateAvatarAsync(avatar.Id, name: name).ConfigureAwait(true);
+            avatar.Name = name;
+            AvatarEditName = name;
+            ApplyFilter();
+            OnPropertyChanged(nameof(SelectedAvatar));
+            AvatarEditStatus = $"Renamed to \"{name}\".";
+        }
+        catch (VrcApiException ex)
+        {
+            AvatarEditStatus = DescribeEditFailure("Rename", ex);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException)
+        {
+            AvatarEditStatus = "Rename failed: " + ex.Message;
+        }
+        finally
+        {
+            IsAvatarEditBusy = false;
+        }
+    }
+
+    private async Task UploadSelectedAvatarPictureAsync()
+    {
+        var avatar = SelectedAvatar;
+        if (avatar is null || !avatar.IsOwnedByCurrentUser)
+        {
+            return;
+        }
+
+        var dialog = new OpenFileDialog
+        {
+            Title = "Choose the new picture",
+            Filter = "PNG image (*.png)|*.png|All files (*.*)|*.*",
+            CheckFileExists = true
+        };
+        if (dialog.ShowDialog() != true)
+        {
+            return;
+        }
+
+        IsAvatarEditBusy = true;
+        AvatarEditStatus = "Uploading the picture…";
+        try
+        {
+            if (!await _api.UploadAvatarImageAsync(avatar.Id, dialog.FileName).ConfigureAwait(true))
+            {
+                AvatarEditStatus = "VRChat refused that picture. A PNG is required.";
+                return;
+            }
+
+            // The upload answers with the new file URL; read the record back so the card
+            // shows the picture VRChat now holds instead of a guessed one.
+            if (await _api.GetAvatarAsync(avatar.Id).ConfigureAwait(true) is { } details)
+            {
+                avatar.MergeDetailsFrom(details);
+                ApplyFilter();
+                OnPropertyChanged(nameof(SelectedAvatar));
+            }
+
+            AvatarEditStatus = "Picture updated.";
+        }
+        catch (VrcApiException ex)
+        {
+            AvatarEditStatus = DescribeEditFailure("Picture upload", ex);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException)
+        {
+            AvatarEditStatus = "Picture upload failed: " + ex.Message;
+        }
+        finally
+        {
+            IsAvatarEditBusy = false;
+        }
+    }
+
+    private async Task DeleteSelectedAvatarAsync()
+    {
+        var avatar = SelectedAvatar;
+        if (avatar is null || !avatar.IsOwnedByCurrentUser)
+        {
+            return;
+        }
+
+        if (!AvatarDeleteArmed)
+        {
+            AvatarDeleteArmed = true;
+            AvatarEditStatus = $"Deleting \"{avatar.DisplayName}\" removes it from your account for good. " +
+                               "Press \"Delete for good\" to do it, or close this card to keep it.";
+            return;
+        }
+
+        IsAvatarEditBusy = true;
+        AvatarEditStatus = "Deleting…";
+        try
+        {
+            await _api.DeleteAvatarAsync(avatar.Id).ConfigureAwait(true);
+            AvatarDeleteArmed = false;
+            _library.Remove(avatar);
+            SelectedAvatar = null;
+            ApplyFilter();
+
+            // The disk copy feeds the next launch; a deleted avatar must not come back from it.
+            var accountId = _api.CurrentUser?.Id;
+            if (LibraryComplete && !string.IsNullOrWhiteSpace(accountId))
+            {
+                Services.AvatarLibraryCache.Save(accountId, _library);
+            }
+
+            StatusMessage = $"Deleted \"{avatar.DisplayName}\" from your account.";
+        }
+        catch (VrcApiException ex)
+        {
+            AvatarEditStatus = DescribeEditFailure("Delete", ex);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException)
+        {
+            AvatarEditStatus = "Delete failed: " + ex.Message;
+        }
+        finally
+        {
+            IsAvatarEditBusy = false;
+        }
+    }
+
+    private static string DescribeEditFailure(string what, VrcApiException ex) => ex.StatusCode switch
+    {
+        401 => "The session expired. Sign in again as the account that owns this avatar.",
+        403 => $"VRChat refused the {what.ToLowerInvariant()}: only the account that uploaded this avatar may change it.",
+        404 => "VRChat no longer has this avatar. Refresh the list.",
+        429 => "VRChat is throttling requests. Wait a minute and try again.",
+        _ => $"{what} failed ({ex.StatusCode}): {ex.Message}"
+    };
+
     private void SetReturnToProfile(bool value)
     {
         if (CanReturnToProfile == value)
@@ -1664,6 +1891,15 @@ public sealed class AvatarViewModel : ViewModelBase
     public ICommand WearAvatarCommand { get; }
     public ICommand OpenAvatarDetailsCommand { get; }
     public ICommand CloseAvatarDetailsCommand { get; }
+
+    /// <summary>Rename the selected avatar on the account that uploaded it.</summary>
+    public AsyncRelayCommand RenameSelectedAvatarCommand { get; }
+
+    /// <summary>Upload a new PNG for the selected avatar.</summary>
+    public AsyncRelayCommand UploadSelectedAvatarPictureCommand { get; }
+
+    /// <summary>Delete the selected avatar from the account (two presses).</summary>
+    public AsyncRelayCommand DeleteSelectedAvatarCommand { get; }
     public ICommand ClearSearchCommand { get; }
     public ICommand ToggleFavoritesFilterCommand { get; }
     public ICommand ToggleAvatarSortCommand { get; }
