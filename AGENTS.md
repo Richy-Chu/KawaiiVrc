@@ -12,7 +12,7 @@ newer SDK may be the local default: to check SDK 8 compatibility, write a `globa
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.198**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.199**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -128,6 +128,36 @@ file inline and never freed it.
 
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
+
+### What 1.0.199 changed
+
+- **A restore rewrites the id the bundle was built for, before it uploads it.** VRChat compared the id
+  baked into the `.vrca` with the record it was uploaded to, and 1.0.196 could only warn. The order was
+  read out of the other uploader's own strings (its managed assemblies are stored uncompressed inside
+  `VrcAvatarUploader.exe`): it creates the record, runs `ubzig hot-swap <bundle> <new-id> …`, uploads,
+  then updates the record - never the other way round. `Services/AvatarBundlePatcher.cs` does the same
+  without UBZig: it decodes the block that carries the id, replaces every `avtr_…` in it with the new
+  id and writes that block back as LZ4, so no LZMA encoder is needed; untouched blocks are copied byte
+  for byte and the header's total size, block table and its compression follow. **Do not put the upload
+  back in front of the create:** a bundle that still names the old avatar is exactly what VRChat refuses.
+- **The restore order is picture -> create -> rewrite -> upload -> fill in.** `POST avatars` requires an
+  `imageUrl`, so the picture is uploaded first; `UploadAvatarBundleAsync` creates the record, uploads the
+  patched bundle(s), then PUTs the record with `assetUrl`/`imageUrl`/`platform`/`unityVersion` (plus
+  `unityPackages` for a PC + Quest avatar). A failure or cancel after the create deletes the half-made
+  record again - a record with no bundle can never be worn.
+- **An oversize rewrite says what grew and what the limit is.** Re-storing an LZMA block as LZ4 makes a
+  bundle bigger (measured on `55-_uwu`: 60.5 MB -> 92.9 MB). `VrcFileUpload.RewrittenBundleTooLargeMessage`
+  names the original size, the rewritten size and the 200 MB cap, and `PrepareBundleAsync` throws it
+  instead of letting the upload answer with a bare size error. A bundle already around 130 MB compressed
+  can cross the cap and needs a real LZMA encoder to go further.
+- **The reader no longer refuses a block bigger than its scan limit.** `Lz4Block` grew a compressor and
+  `Decompress` takes `allowTruncated`, so a scan cuts at `ScanLimitBytes` instead of returning null -
+  every rewritten block of a large avatar is bigger than that limit. `AvatarBundlePatcher.DecodeAllBlocks`
+  is what the rewrite tests compare against.
+- **Tests: 1345.** `AvatarBundlePatchTests` (LZMA and LZ4 rewrites decode to identical bytes apart from the
+  id, a second rewrite for another account, the compressor round trip) and `AvatarBundleRestoreFlowTests`
+  (the request order end to end, the uploaded bytes decoding to the new id, the delete after a failed
+  fill-in, the oversize message).
 
 ### What 1.0.198 changed
 

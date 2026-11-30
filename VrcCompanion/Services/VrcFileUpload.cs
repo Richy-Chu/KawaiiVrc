@@ -690,6 +690,32 @@ public static class VrcFileUpload
     public static string BundleFileName(string name, string platform = PcPlatform, string unityVersion = DefaultUnityVersion)
         => $"Avatar - {name} - Asset bundle - {unityVersion}-{platform}.vrca";
 
+    /// <summary>
+    /// Why a rewritten bundle cannot be uploaded, or null when it can. A rewrite re-stores
+    /// one block as LZ4 instead of LZMA, so it is larger than the file the reader saved; a
+    /// bundle already near the limit crosses it. The message names both sizes and the limit
+    /// instead of letting the upload answer with a bare size error.
+    /// </summary>
+    public static string? RewrittenBundleTooLargeMessage(
+        long originalBytes,
+        long rewrittenBytes,
+        long maxBytes,
+        string platform = PcPlatform)
+    {
+        if (rewrittenBytes <= maxBytes)
+        {
+            return null;
+        }
+
+        const long mb = 1024 * 1024;
+        var grew = originalBytes > 0 && rewrittenBytes > originalBytes
+            ? $" from {originalBytes / mb} MB to {rewrittenBytes / mb} MB"
+            : $" to {rewrittenBytes / mb} MB";
+        return $"Rewriting this 3D file so it carries the new avatar's id grew it{grew}, " +
+               $"over VRChat's {maxBytes / mb} MB limit for a {PlatformLabel(platform)} avatar bundle. " +
+               "This avatar cannot be restored from this file until its bundle is smaller.";
+    }
+
     /// <summary>The file name VRChat shows for a thumbnail record.</summary>
     public static string ImageFileName(string name, string extension, string platform = PcPlatform, string unityVersion = DefaultUnityVersion)
         => $"Avatar - {name} - Image - {unityVersion}-{platform}{extension}";

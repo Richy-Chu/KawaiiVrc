@@ -98,8 +98,11 @@ public sealed class VrcApiClient : IDisposable
     {
     }
 
-    internal VrcApiClient(SessionStore? sessionStore, HttpMessageHandler? handler)
+    internal VrcApiClient(SessionStore? sessionStore, HttpMessageHandler? handler, HttpMessageHandler? uploadHandler = null)
     {
+        // Storage uploads use their own client (presigned URLs are another host), so a test
+        // that drives a whole upload has to be able to answer those too.
+        _uploadClient = uploadHandler is null ? null : new HttpClient(uploadHandler);
         _sessionStore = sessionStore ?? new SessionStore();
         handler ??= new HttpClientHandler
         {
@@ -3802,6 +3805,9 @@ public sealed class VrcApiClient : IDisposable
     // can be put on any account signed in here - it needs its .vrca, not Unity.
     private static readonly HttpClient UploadHttp = CreateUploadHttpClient();
 
+    /// <summary>The upload client a test handed in; null means the shared one.</summary>
+    private readonly HttpClient? _uploadClient;
+
     public sealed record AvatarBundleUpload(
         string AvatarId,
         string AssetUrl,
@@ -3874,7 +3880,13 @@ public sealed class VrcApiClient : IDisposable
         try
         {
             var uploadPath = await PrepareBundleAsync(
-                bundlePath, avatarId, progress, temporaryBundles, cancellationToken).ConfigureAwait(false);
+                bundlePath,
+                avatarId,
+                primaryIsPc ? VrcFileUpload.PcPlatform : VrcFileUpload.AndroidPlatform,
+                primaryIsPc ? VrcFileUpload.MaxPcBundleBytes : VrcFileUpload.MaxAndroidBundleBytes,
+                progress,
+                temporaryBundles,
+                cancellationToken).ConfigureAwait(false);
 
             var packages = new List<AvatarBundlePackage>
             {
@@ -3896,7 +3908,13 @@ public sealed class VrcApiClient : IDisposable
                 if (quest.Length > 0)
                 {
                     var questPath = await PrepareBundleAsync(
-                        androidBundlePath, avatarId, progress, temporaryBundles, cancellationToken).ConfigureAwait(false);
+                        androidBundlePath,
+                        avatarId,
+                        VrcFileUpload.AndroidPlatform,
+                        VrcFileUpload.MaxAndroidBundleBytes,
+                        progress,
+                        temporaryBundles,
+                        cancellationToken).ConfigureAwait(false);
                     packages.Add(await UploadBundleFileAsync(
                         questPath,
                         name,
@@ -4021,6 +4039,8 @@ public sealed class VrcApiClient : IDisposable
     private async Task<string> PrepareBundleAsync(
         string bundlePath,
         string avatarId,
+        string platform,
+        long maxBytes,
         IProgress<string>? progress,
         List<string> temporary,
         CancellationToken cancellationToken)
@@ -4060,6 +4080,25 @@ public sealed class VrcApiClient : IDisposable
             progress?.Report("This bundle could not be rewritten (" + result.Message +
                              "), so it is uploaded as it is; VRChat may still refuse it as a copy.");
             return bundlePath;
+        }
+
+        // Rewriting a block that was stored as LZMA re-stores it as LZ4, which is larger. A
+        // bundle that was close to the limit can cross it, and VRChat would refuse the upload
+        // with a bare size error: say which file, what it grew to, and what the limit is.
+        var tooLarge = VrcFileUpload.RewrittenBundleTooLargeMessage(
+            result.Rewrite.OriginalBytes, result.Rewrite.RewrittenBytes, maxBytes, platform);
+        if (tooLarge is not null)
+        {
+            try
+            {
+                File.Delete(destination);
+            }
+            catch (IOException)
+            {
+                // The temp folder is cleaned by the caller's finally as well.
+            }
+
+            throw new InvalidOperationException(tooLarge);
         }
 
         temporary.Add(destination);
@@ -4460,12 +4499,14 @@ public sealed class VrcApiClient : IDisposable
         ex.Message.Contains("part number", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>PUTs a part to the S3 URL VRChat handed back, and answers its ETag.</summary>
-    private static async Task<string?> PutToUploadUrlAsync(
+    private async Task<string?> PutToUploadUrlAsync(
         string url,
         HttpContent content,
         CancellationToken cancellationToken)
     {
-        using var response = await UploadHttp.PutAsync(url, content, cancellationToken).ConfigureAwait(false);
+        using var response = await (_uploadClient ?? UploadHttp)
+            .PutAsync(url, content, cancellationToken)
+            .ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
             var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
@@ -5174,6 +5215,7 @@ public sealed class VrcApiClient : IDisposable
     public void Dispose()
     {
         _http.Dispose();
+        _uploadClient?.Dispose();
         // The request gates are deliberately left alone. A SemaphoreSlim only holds
         // unmanaged state while a wait is parked, and disposing one strands whoever
         // is already parked there: the wait never completes and its token does not
