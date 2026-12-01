@@ -129,6 +129,40 @@ file inline and never freed it.
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
 
+### What 1.0.214 changed
+
+- **AvatarRecovery was refusing the installation, not the request.** Re-probed all ten indexes on
+  2026-12-01 with the exact app headers. Nine answer search, `?authorId=` and `?fileId=` correctly.
+  AvatarRecovery answers `403 {"error":"Access from this IP has been temporarily blocked."}`, then
+  Cloudflare 1015. That is an address-level ban: its homepage refuses every UA (Chrome, Firefox,
+  Googlebot, empty) on both IPv4 and IPv6 while `robots.txt` still serves. It answered the live
+  audit on 2026-11-30, so the ban is a rate-limit window, not an outage.
+- **The VRCX protocol needs an install identity, and the app never sent one.** VRCX sends
+  `Referer: https://vrcx.app` and `VRCX-ID: <per-install uuid>` on every provider request
+  (`avatarCoordinator.js`); the indexes use `VRCX-ID` to rate-limit one installation instead of an
+  address. `VrcxInstallId` is now created once, stored as `vrcx-id` under `UserDataPaths`, and sent
+  by `ApplyProviderHeaders` on search, author, `?fileId=`, avtr.icu, AviSeek and VRCNDb alike.
+- **A refusal now stops that index instead of being retried on every profile.** `SendProviderAsync`
+  is the only send path; a 403/429/503 starts a per-index cooldown (60 s, doubling, 8 min ceiling,
+  `Retry-After` honoured up to 10 min) and `ProviderIsCoolingDown` skips that one index until it
+  passes. The picture resolver asks every index for every profile, which is what kept a refused
+  index refusing; the other indexes are unaffected. avtr.icu's old single-provider cooldown is now
+  the same breaker.
+- **A picture resolved once is not fanned out again.** `ResolveCommunityAvatarByImageAsync` returns
+  a record already in `AvatarLookupCache` and remembers its own hits, so repeated profiles cost no
+  provider requests.
+- **Checked and healthy - do not "fix" these.** Under a simultaneous ten-index fan-out: avtrDB 50
+  rows, VRCDB 1000 (446 KB, repaired to 879 within `MaxProviderBytes`), AviSeek 80, PAW 80, NSVR 80,
+  avtr.zip 50, WorldBalancer 889, VRCNDb 80, avtr.icu 25 - all valid `avtr_` ids, all under 2 s.
+  Every `?authorId=` row carries the requested author. `?fileId=` is answered by avtrDB, AviSeek,
+  NSVR, WorldBalancer and avtr.icu; PAW answers `422 []` and VRCDB `404`, which is the contract's
+  way of opting out. avtr.icu `/resolve` still needs `QUERY` (`POST` is 404).
+- **Not ours to fix.** AviSeek takes ~6 s on a rare-term query (still inside the 8 s deadline) and
+  WorldBalancer ignores `n`; both are server behaviour.
+- **Tests:** `EveryIndexRequestCarriesTheVrcxInstallIdentity`,
+  `AnIndexThatRefusesIsLeftAloneInsteadOfBeingAskedAgain` and
+  `AResolvedPictureIsNotAskedOfEveryIndexAgain` pin the new contract.
+
 ### What 1.0.213 changed
 
 - **The picture resolver was refused by three indexes and nothing showed it.** Every index was

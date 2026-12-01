@@ -2330,6 +2330,15 @@ public sealed class VrcApiClient : IDisposable
             return null;
         }
 
+        // A picture already resolved in this session needs no request at all. The resolver
+        // runs for every profile that shows an unknown avatar, and asking every index again
+        // for the same file is one of the bursts that got this installation rate-limited.
+        if (AvatarLookupCache.FindByImage(imageUrl) is { } remembered &&
+            !string.IsNullOrWhiteSpace(remembered.Id))
+        {
+            return remembered;
+        }
+
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(5));
         var token = deadline.Token;
@@ -2367,6 +2376,7 @@ public sealed class VrcApiClient : IDisposable
 
             if (direct is not null)
             {
+                AvatarLookupCache.Remember(direct);
                 return direct;
             }
         }
@@ -2384,8 +2394,10 @@ public sealed class VrcApiClient : IDisposable
                 authorId,
                 providerLimit: 80,
                 cancellationToken: token);
-            return authored.FirstOrDefault(avatar =>
+            var matched = authored.FirstOrDefault(avatar =>
                 string.Equals(ExtractAvatarFileId(avatar.ImageUrl), fileId, StringComparison.Ordinal));
+            AvatarLookupCache.Remember(matched);
+            return matched;
         }
         catch (OperationCanceledException)
         {
@@ -2523,12 +2535,16 @@ public sealed class VrcApiClient : IDisposable
         string url,
         CancellationToken cancellationToken)
     {
+        if (ProviderIsCoolingDown(name))
+        {
+            return null;
+        }
+
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
-            request.Headers.TryAddWithoutValidation("Referer", "https://vrcx.app");
-            ApplyProviderIdentity(request, name);
-            using var response = await CommunityHttpForThisClient.SendAsync(request, cancellationToken);
+            ApplyProviderHeaders(request, name);
+            using var response = await SendProviderAsync(name, request, cancellationToken);
             if (!response.IsSuccessStatusCode)
             {
                 return null;
@@ -2553,6 +2569,11 @@ public sealed class VrcApiClient : IDisposable
         string fileId,
         CancellationToken cancellationToken)
     {
+        if (ProviderIsCoolingDown("avtr.icu"))
+        {
+            return null;
+        }
+
         try
         {
             using var request = new HttpRequestMessage(
@@ -2562,8 +2583,12 @@ public sealed class VrcApiClient : IDisposable
                 Content = JsonContent.Create(new { ids = new[] { fileId } })
             };
             request.Headers.TryAddWithoutValidation("Referer", "https://vrccompanion.app");
+            if (VrcxInstallId.Length > 0)
+            {
+                request.Headers.TryAddWithoutValidation("VRCX-ID", VrcxInstallId);
+            }
 
-            using var response = await CommunityHttpForThisClient.SendAsync(request, cancellationToken);
+            using var response = await SendProviderAsync("avtr.icu", request, cancellationToken);
             if (!response.IsSuccessStatusCode)
             {
                 return null;
@@ -3014,6 +3039,12 @@ public sealed class VrcApiClient : IDisposable
         IDictionary<string, int>? indexResults = null)
     {
         var results = new List<Avatar>();
+        if (ProviderIsCoolingDown("VRCNDb"))
+        {
+            MarkIndexResult(indexResults, "VRCNDb", -1);
+            return results;
+        }
+
         try
         {
             // VRCNDb's own route (/api/search.php) is signed for VRCNext alone: it needs an
@@ -3026,8 +3057,8 @@ public sealed class VrcApiClient : IDisposable
             using var request = new HttpRequestMessage(
                 HttpMethod.Get,
                 $"https://db.vrcnext.com/api/vrcx?search={Uri.EscapeDataString(query.Trim())}&n={window}");
-            ApplyProviderIdentity(request, "VRCNDb");
-            using var response = await CommunityHttpForThisClient.SendAsync(request, cancellationToken);
+            ApplyProviderHeaders(request, "VRCNDb");
+            using var response = await SendProviderAsync("VRCNDb", request, cancellationToken);
             if (!response.IsSuccessStatusCode)
             {
                 System.Diagnostics.Debug.WriteLine($"VRCNDb: HTTP {(int)response.StatusCode}");
@@ -3313,6 +3344,182 @@ public sealed class VrcApiClient : IDisposable
         }
     }
 
+    /// <summary>
+    /// Gives a request the identity every index expects from the VRCX protocol: the
+    /// Referer VRCX sends, the anonymous per-install <c>VRCX-ID</c>, and the agent this
+    /// index accepts. **Every path that talks to a provider must call this.**
+    /// </summary>
+    internal static void ApplyProviderHeaders(HttpRequestMessage request, string name)
+    {
+        request.Headers.TryAddWithoutValidation("Referer", "https://vrcx.app");
+        if (VrcxInstallId.Length > 0)
+        {
+            request.Headers.TryAddWithoutValidation("VRCX-ID", VrcxInstallId);
+        }
+
+        ApplyProviderIdentity(request, name);
+    }
+
+    private static string? _vrcxInstallId;
+    private static readonly object VrcxInstallIdGate = new();
+
+    /// <summary>
+    /// The anonymous id the VRCX provider protocol sends as <c>VRCX-ID</c>. The indexes
+    /// use it to identify an installation for rate limiting, and AvatarRecovery calls a
+    /// request without one an "invalid client" - a refusal that looks exactly like an
+    /// outage in the results. It is created once, kept on disk, and carries no account
+    /// information.
+    /// </summary>
+    internal static string VrcxInstallId
+    {
+        get
+        {
+            if (_vrcxInstallId is not null)
+            {
+                return _vrcxInstallId;
+            }
+
+            lock (VrcxInstallIdGate)
+            {
+                return _vrcxInstallId ??= LoadVrcxInstallId();
+            }
+        }
+    }
+
+    private static string LoadVrcxInstallId()
+    {
+        var created = Guid.NewGuid().ToString("D");
+        try
+        {
+            var path = UserDataPaths.Combine("vrcx-id");
+            if (File.Exists(path))
+            {
+                var saved = File.ReadAllText(path).Trim();
+                if (Guid.TryParse(saved, out var parsed))
+                {
+                    return parsed.ToString("D");
+                }
+            }
+
+            Directory.CreateDirectory(UserDataPaths.Directory);
+            File.WriteAllText(path, created);
+            return created;
+        }
+        catch (Exception ex)
+        {
+            // The id only feeds rate limiting, so a read-only profile still works.
+            System.Diagnostics.Debug.WriteLine($"vrcx install id: {ex.Message}");
+            return created;
+        }
+    }
+
+    private readonly object _providerCooldownGate = new();
+    private readonly Dictionary<string, DateTimeOffset> _providerCooldownUntil =
+        new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, int> _providerStrikes =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The longest one refusal may leave an index alone.</summary>
+    private static readonly TimeSpan ProviderCooldownCeiling = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// True while an index has asked us to stop. Cloudflare answers an address that asks
+    /// too often with 403/429, and the picture resolver asks every index for every
+    /// profile: retrying a refused index on each profile is what kept the refusal alive
+    /// instead of letting it expire, so a refusal is remembered here.
+    /// </summary>
+    private bool ProviderIsCoolingDown(string name)
+    {
+        lock (_providerCooldownGate)
+        {
+            if (!_providerCooldownUntil.TryGetValue(name, out var until))
+            {
+                return false;
+            }
+
+            if (DateTimeOffset.UtcNow < until)
+            {
+                return true;
+            }
+
+            _providerCooldownUntil.Remove(name);
+            return false;
+        }
+    }
+
+    private void StartProviderCooldown(string name, int status, TimeSpan? retryAfter)
+    {
+        lock (_providerCooldownGate)
+        {
+            var strikes = _providerStrikes.TryGetValue(name, out var seen) ? Math.Min(seen + 1, 4) : 1;
+            _providerStrikes[name] = strikes;
+
+            // A refused index normally clears in about a minute; the window doubles while
+            // it keeps refusing. A provider that names its own delay is honoured, up to a
+            // ceiling so one long Retry-After cannot disable it for the whole run.
+            var window = retryAfter ?? TimeSpan.FromSeconds(60 * Math.Min(1 << (strikes - 1), 8));
+            if (window > ProviderCooldownCeiling)
+            {
+                window = ProviderCooldownCeiling;
+            }
+
+            _providerCooldownUntil[name] = DateTimeOffset.UtcNow + window;
+            System.Diagnostics.Debug.WriteLine(
+                $"{name}: HTTP {status}, cooling down for {window.TotalSeconds:0}s");
+        }
+    }
+
+    private void ClearProviderCooldown(string name)
+    {
+        lock (_providerCooldownGate)
+        {
+            _providerStrikes.Remove(name);
+            _providerCooldownUntil.Remove(name);
+        }
+    }
+
+    private static TimeSpan? ProviderRetryAfter(HttpResponseMessage response)
+    {
+        var retry = response.Headers.RetryAfter;
+        if (retry?.Delta is { } delta && delta > TimeSpan.Zero)
+        {
+            return delta;
+        }
+
+        if (retry?.Date is { } date)
+        {
+            var wait = date - DateTimeOffset.UtcNow;
+            if (wait > TimeSpan.Zero)
+            {
+                return wait;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Sends one index request and records whether that index accepted us. Every provider
+    /// path goes through here, so a refusal always reaches the same breaker.
+    /// </summary>
+    private async Task<HttpResponseMessage> SendProviderAsync(
+        string name,
+        HttpRequestMessage request,
+        CancellationToken cancellationToken)
+    {
+        var response = await CommunityHttpForThisClient.SendAsync(request, cancellationToken);
+        if (response.IsSuccessStatusCode)
+        {
+            ClearProviderCooldown(name);
+        }
+        else if ((int)response.StatusCode is 403 or 429 or 503)
+        {
+            StartProviderCooldown(name, (int)response.StatusCode, ProviderRetryAfter(response));
+        }
+
+        return response;
+    }
+
     internal async Task<List<Avatar>> FetchVrcxProviderAsync(
         string name,
         string url,
@@ -3320,13 +3527,18 @@ public sealed class VrcApiClient : IDisposable
         CancellationToken cancellationToken,
         IDictionary<string, int>? indexResults = null)
     {
+        if (ProviderIsCoolingDown(name))
+        {
+            MarkIndexResult(indexResults, name, -1);
+            return new List<Avatar>();
+        }
+
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
-            request.Headers.TryAddWithoutValidation("Referer", "https://vrcx.app");
-            ApplyProviderIdentity(request, name);
+            ApplyProviderHeaders(request, name);
 
-            using var response = await CommunityHttpForThisClient.SendAsync(request, cancellationToken);
+            using var response = await SendProviderAsync(name, request, cancellationToken);
             if (!response.IsSuccessStatusCode)
             {
                 System.Diagnostics.Debug.WriteLine($"{name}: HTTP {(int)response.StatusCode}");
@@ -3454,11 +3666,19 @@ public sealed class VrcApiClient : IDisposable
             return results;
         }
 
+        if (ProviderIsCoolingDown("AviSeek"))
+        {
+            MarkIndexResult(indexResults, "AviSeek", -1);
+            return results;
+        }
+
         try
         {
-            using var response = await CommunityHttpForThisClient.GetAsync(
-                $"https://aviapi.vrchatlegends.com/api/avatars/all?sort=recent&limit={limit}&offset={offset}",
-                cancellationToken);
+            using var request = new HttpRequestMessage(
+                HttpMethod.Get,
+                $"https://aviapi.vrchatlegends.com/api/avatars/all?sort=recent&limit={limit}&offset={offset}");
+            ApplyProviderHeaders(request, "AviSeek");
+            using var response = await SendProviderAsync("AviSeek", request, cancellationToken);
             if (!response.IsSuccessStatusCode)
             {
                 System.Diagnostics.Debug.WriteLine($"AviSeek latest: HTTP {(int)response.StatusCode}");
@@ -3518,16 +3738,14 @@ public sealed class VrcApiClient : IDisposable
         return results;
     }
 
-    // avtr.icu refuses a burst with 429. Without a cooldown every retry, page and
-    // keystroke asked again and the request log filled with failures.
+    // A name lookup repeats: the same handful of names is asked again on every feed
+    // refresh, and a burst of them is what avtr.icu answers with 429. Remembering the
+    // answer for a few minutes keeps the repeated lookups from becoming one.
     private static readonly TimeSpan CommunitySearchMemoryDuration = TimeSpan.FromMinutes(5);
     private const int CommunitySearchMemoryLimit = 200;
     private readonly object _communitySearchGate = new();
     private readonly Dictionary<string, CommunitySearchAnswer> _communitySearchMemory = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Task<CommunitySearchAnswer>> _communitySearchInFlight = new(StringComparer.Ordinal);
-
-    private DateTimeOffset _communityCooldownUntil;
-    private static readonly TimeSpan CommunityCooldown = TimeSpan.FromSeconds(60);
 
     internal async Task<List<Avatar>> FetchCommunityAsync(
         string path,
@@ -3535,7 +3753,7 @@ public sealed class VrcApiClient : IDisposable
         IDictionary<string, int>? indexResults = null)
     {
         var results = new List<Avatar>();
-        if (DateTimeOffset.UtcNow < _communityCooldownUntil)
+        if (ProviderIsCoolingDown("avtr.icu"))
         {
             MarkIndexResult(indexResults, "avtr.icu", -1);
             return results;
@@ -3544,18 +3762,13 @@ public sealed class VrcApiClient : IDisposable
         try
         {
             var total = Stopwatch.StartNew();
-            using var response = await CommunityHttpForThisClient.GetAsync(
-                $"https://avtr.icu/{path}",
-                cancellationToken);
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"https://avtr.icu/{path}");
+            ApplyProviderHeaders(request, "avtr.icu");
+            using var response = await SendProviderAsync("avtr.icu", request, cancellationToken);
             RequestTrace.Record("index", "GET", path, (int)response.StatusCode, TimeSpan.Zero, total.Elapsed);
             if (!response.IsSuccessStatusCode)
             {
                 System.Diagnostics.Debug.WriteLine($"avtr.icu {path}: {(int)response.StatusCode}");
-                if ((int)response.StatusCode is 429 or 503)
-                {
-                    _communityCooldownUntil = DateTimeOffset.UtcNow + CommunityCooldown;
-                }
-
                 MarkIndexResult(indexResults, "avtr.icu", -1);
                 return results;
             }

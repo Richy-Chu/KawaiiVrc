@@ -23,7 +23,7 @@ public class AvatarViewModelBrowseTests
 {
     private sealed class CapturingIndexHandler : HttpMessageHandler
     {
-        public List<(string Host, string Path, string Query, string UserAgent)> Requests { get; } = new();
+        public List<(string Host, string Path, string Query, string UserAgent, string VrcxId)> Requests { get; } = new();
 
         protected override Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
@@ -37,6 +37,9 @@ public class AvatarViewModelBrowseTests
                 // token, so read the raw store; the wire probe test covers transmission.
                 request.Headers.NonValidated.TryGetValues("User-Agent", out var agents)
                     ? string.Join(" ", agents)
+                    : string.Empty,
+                request.Headers.NonValidated.TryGetValues("VRCX-ID", out var ids)
+                    ? string.Join(" ", ids)
                     : string.Empty));
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
@@ -1301,6 +1304,142 @@ public class AvatarViewModelBrowseTests
             var balancer = Assert.Single(handler.Requests.Where(
                 r => r.Host.Contains("worldbalancer") && r.Query.Contains("fileId=")));
             Assert.Contains(VrcApiClient.VrcxProtocolToken, balancer.UserAgent);
+        }
+        finally
+        {
+            TestHooks.UseCommunityHandler(null);
+        }
+    }
+
+    private sealed class RefusingIndexHandler : HttpMessageHandler
+    {
+        public int RecoveryRequests;
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            if (request.RequestUri?.Host == "api.avatarrecovery.com")
+            {
+                RecoveryRequests++;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+                {
+                    Content = new StringContent(
+                        "{\"error\":\"Access from this IP has been temporarily blocked.\"}",
+                        Encoding.UTF8,
+                        "application/json")
+                });
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("[]", Encoding.UTF8, "application/json")
+            });
+        }
+    }
+
+    [Fact]
+    public async Task EveryIndexRequestCarriesTheVrcxInstallIdentity()
+    {
+        // The VRCX provider protocol identifies an installation with VRCX-ID, and
+        // AvatarRecovery answers a request without one as an "invalid client" - a
+        // refusal that reads as an outage. Search, author, picture, avtr.icu's search,
+        // AviSeek's catalogue and VRCNDb must all send the same id.
+        var handler = new CapturingIndexHandler();
+        TestHooks.UseCommunityHandler(handler);
+        try
+        {
+            var api = new VrcApiClient();
+            await api.SearchAllCommunityAvatarsAsync("neko", providerLimit: 10);
+            await api.SearchCommunityByAuthorAsync("usr_author", providerLimit: 5);
+            await api.ResolveCommunityAvatarByImageAsync(
+                "https://api.vrchat.cloud/api/1/file/file_cd87d0a0-58ca-4b56-b4f7-82c439a445b9/1/file");
+            await api.GetAviSeekRecentAsync(limit: 5);
+
+            Assert.NotEmpty(handler.Requests);
+            Assert.All(handler.Requests, request =>
+            {
+                Assert.False(
+                    string.IsNullOrWhiteSpace(request.VrcxId),
+                    $"no VRCX-ID for {request.Host}{request.Path}");
+                Assert.Equal(VrcApiClient.VrcxInstallId, request.VrcxId);
+            });
+            Assert.Contains(handler.Requests, request =>
+                request.Host == "avtr.icu" && request.Path == "/search");
+            Assert.Contains(handler.Requests, request => request.Host.Contains("amelia"));
+            Assert.Contains(handler.Requests, request => request.Host == "db.vrcnext.com");
+        }
+        finally
+        {
+            TestHooks.UseCommunityHandler(null);
+        }
+    }
+
+    [Fact]
+    public async Task AResolvedPictureIsNotAskedOfEveryIndexAgain()
+    {
+        // The resolver runs for every profile that shows an unknown avatar. Once a
+        // picture is known, asking all nine indexes again is a burst with no new answer.
+        var handler = new CapturingIndexHandler();
+        TestHooks.UseCommunityHandler(handler);
+        AvatarLookupCache.Clear();
+        try
+        {
+            const string url =
+                "https://api.vrchat.cloud/api/1/file/file_cd87d0a0-58ca-4b56-b4f7-82c439a445b9/1/file";
+            AvatarLookupCache.Remember(new Avatar
+            {
+                Id = "avtr_remembered",
+                Name = "Remembered",
+                ImageUrl = url
+            });
+
+            var resolved = await new VrcApiClient().ResolveCommunityAvatarByImageAsync(url);
+
+            Assert.NotNull(resolved);
+            Assert.Equal("avtr_remembered", resolved!.Id);
+            Assert.Empty(handler.Requests);
+        }
+        finally
+        {
+            AvatarLookupCache.Clear();
+            TestHooks.UseCommunityHandler(null);
+        }
+    }
+
+    [Fact]
+    public async Task AnIndexThatRefusesIsLeftAloneInsteadOfBeingAskedAgain()
+    {
+        // 429 and 403 are the index saying stop, not a transient error. The picture
+        // resolver asks every index for every profile, so retrying immediately is what
+        // kept a refused index refusing; the breaker leaves only that index alone.
+        var handler = new RefusingIndexHandler();
+        TestHooks.UseCommunityHandler(handler);
+        try
+        {
+            var api = new VrcApiClient();
+            var first = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            await api.SearchAllCommunityAvatarsAsync(
+                "neko",
+                providerLimit: 10,
+                indexResults: first,
+                providers: new[] { "AvatarRecovery", "WorldBalancer" });
+
+            Assert.Equal(1, handler.RecoveryRequests);
+            Assert.Equal(-1, first["AvatarRecovery"]);
+            Assert.Equal(0, first["WorldBalancer"]);
+
+            // A new query, so the remembered answer cannot hide the request.
+            var second = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            await api.SearchAllCommunityAvatarsAsync(
+                "kitsune",
+                providerLimit: 10,
+                indexResults: second,
+                providers: new[] { "AvatarRecovery", "WorldBalancer" });
+
+            Assert.Equal(1, handler.RecoveryRequests);
+            Assert.Equal(-1, second["AvatarRecovery"]);
+            Assert.Equal(0, second["WorldBalancer"]);
         }
         finally
         {
