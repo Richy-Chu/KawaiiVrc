@@ -3478,6 +3478,31 @@ public sealed class VrcApiClient : IDisposable
         }
     }
 
+    /// <summary>
+    /// Seconds until an index that refused us is asked again, or null when it is not
+    /// cooling down. The status line uses this to tell a rate limit from an outage: a
+    /// 403/429 is the index asking the app to wait, not a dead endpoint.
+    /// </summary>
+    internal int? ProviderCooldownSecondsRemaining(string name)
+    {
+        lock (_providerCooldownGate)
+        {
+            if (!_providerCooldownUntil.TryGetValue(name, out var until))
+            {
+                return null;
+            }
+
+            var remaining = until - DateTimeOffset.UtcNow;
+            if (remaining <= TimeSpan.Zero)
+            {
+                _providerCooldownUntil.Remove(name);
+                return null;
+            }
+
+            return (int)Math.Ceiling(remaining.TotalSeconds);
+        }
+    }
+
     private static TimeSpan? ProviderRetryAfter(HttpResponseMessage response)
     {
         var retry = response.Headers.RetryAfter;

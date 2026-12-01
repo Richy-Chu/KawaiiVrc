@@ -129,6 +129,22 @@ file inline and never freed it.
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
 
+### What 1.0.215 changed
+
+- **The status line tells a rate limit from an outage.** After 1.0.214 an index that answered
+  403/429 was skipped by the breaker but still printed as `AvatarRecovery failed`, which reads as a
+  broken provider. `VrcApiClient.ProviderCooldownSecondsRemaining(name)` exposes the breaker's
+  window, `AvatarViewModel.FormatIndexStatus` takes an optional lookup, and a failed index that is
+  cooling renders as `AvatarRecovery rate-limited` instead of `failed`. An index that fails for any
+  other reason (HTML body, timeout, bad JSON) still says `failed`.
+- **Both the search and the browse line use it.** `CommunityStatusText` passes the lookup, so the
+  Avatar Search page and the browse tab agree. Older callers of `FormatIndexStatus(counts, failed,
+  page)` keep working: the lookup is optional and absent means `failed`.
+- **Tests:** `StatusLine_SaysRateLimitedWhenTheIndexIsSkippedForItsCooldown` (`FetchGuardTests`),
+  `ARefusedIndexReportsItsCooldownWindow` and
+  `BrowseStatusSaysRateLimitedWhenTheIndexAskedUsToWait` (`AvatarViewModelBrowseTests`). The browse
+  test fails on 1.0.214 with `AviSeek failed` in the line.
+
 ### What 1.0.214 changed
 
 - **AvatarRecovery was refusing the installation, not the request.** Re-probed all ten indexes on

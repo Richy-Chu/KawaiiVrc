@@ -1447,6 +1447,71 @@ public class AvatarViewModelBrowseTests
         }
     }
 
+    private sealed class RefusingCatalogHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+            => Task.FromResult(new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+            {
+                Content = new StringContent(
+                    "{\"error\":\"You are being rate limited.\"}",
+                    Encoding.UTF8,
+                    "application/json")
+            });
+    }
+
+    [Fact]
+    public async Task ARefusedIndexReportsItsCooldownWindow()
+    {
+        // The status line can only say "rate-limited" while it can see the window, and
+        // the window is the breaker's: it starts on the refusal and ends when the index
+        // is asked again.
+        var handler = new RefusingIndexHandler();
+        TestHooks.UseCommunityHandler(handler);
+        try
+        {
+            var api = new VrcApiClient();
+            Assert.Null(api.ProviderCooldownSecondsRemaining("AvatarRecovery"));
+
+            await api.SearchAllCommunityAvatarsAsync(
+                "neko",
+                providerLimit: 10,
+                providers: new[] { "AvatarRecovery" });
+
+            var remaining = api.ProviderCooldownSecondsRemaining("AvatarRecovery");
+            Assert.NotNull(remaining);
+            Assert.InRange(remaining!.Value, 1, 600);
+            Assert.Null(api.ProviderCooldownSecondsRemaining("WorldBalancer"));
+        }
+        finally
+        {
+            TestHooks.UseCommunityHandler(null);
+        }
+    }
+
+    [Fact]
+    public async Task BrowseStatusSaysRateLimitedWhenTheIndexAskedUsToWait()
+    {
+        // A 429 is the index asking for a pause, not an outage: the tab must not call
+        // the provider failed while the app is deliberately skipping it.
+        var handler = new RefusingCatalogHandler();
+        TestHooks.UseCommunityHandler(handler);
+        try
+        {
+            var vm = new AvatarViewModel(new VrcApiClient());
+            vm.BrowseCatalog();
+            await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
+
+            Assert.Contains("AviSeek rate-limited", vm.CommunityStatusText);
+            Assert.DoesNotContain("AviSeek failed", vm.CommunityStatusText);
+        }
+        finally
+        {
+            TestHooks.UseCommunityHandler(null);
+        }
+    }
+
     [Fact]
     public async Task TheIndexesWithAnEdgeRuleAreAskedTheWayItAccepts()
     {

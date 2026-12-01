@@ -814,8 +814,9 @@ public sealed class AvatarViewModel : ViewModelBase
 
     /// <summary>
     /// What each index did for the page you are looking at: rows it contributed, or
-    /// "failed" when it was queried but did not answer usefully. Indexes that were
-    /// not queried for this page are absent.
+    /// "rate-limited" when it refused us and the app is skipping it, or "failed" when
+    /// it was queried and did not answer usefully. Indexes that were not queried for
+    /// this page are absent.
     /// </summary>
     public string CommunityStatusText
     {
@@ -824,7 +825,8 @@ public sealed class AvatarViewModel : ViewModelBase
             var text = FormatIndexStatus(
                 _indexCounts,
                 _failedIndexes,
-                _lastGlobalQuery.Length == 0 ? _browsePage : _searchPage);
+                _lastGlobalQuery.Length == 0 ? _browsePage : _searchPage,
+                _api.ProviderCooldownSecondsRemaining);
 
             // While the browse index is cooling down, say so: a bare "failed" looks
             // like a stuck tab. Search results keep their own status untouched.
@@ -857,11 +859,12 @@ public sealed class AvatarViewModel : ViewModelBase
     internal static string FormatIndexStatus(
         IReadOnlyDictionary<string, int> counts,
         IEnumerable<string> failed,
-        int page)
+        int page,
+        Func<string, int?>? cooldownSeconds = null)
     {
         var entries = counts
             .Select(entry => (Name: entry.Key, Text: $"{entry.Key} {entry.Value}"))
-            .Concat(failed.Select(name => (Name: name, Text: $"{name} failed")))
+            .Concat(failed.Select(name => IndexOutcomeText(name, cooldownSeconds)))
             .OrderBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase)
             .Select(entry => entry.Text)
             .ToList();
@@ -874,6 +877,18 @@ public sealed class AvatarViewModel : ViewModelBase
         var parts = string.Join("   ", entries);
         return page > 1 ? $"{parts}   ·   page {page}" : parts;
     }
+
+    /// <summary>
+    /// "failed" describes an index that did not answer. An index that asked us to wait
+    /// (403/429) is being skipped on purpose for its cooldown, and calling that an
+    /// outage is what made a rate limit look like a broken provider.
+    /// </summary>
+    private static (string Name, string Text) IndexOutcomeText(
+        string name,
+        Func<string, int?>? cooldownSeconds)
+        => (name, cooldownSeconds?.Invoke(name) is null
+            ? $"{name} failed"
+            : $"{name} rate-limited");
 
     private int _browsePage = 1;
 

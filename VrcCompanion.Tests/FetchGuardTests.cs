@@ -158,6 +158,28 @@ public class FetchGuardTests
     }
 
     [Fact]
+    public void StatusLine_SaysRateLimitedWhenTheIndexIsSkippedForItsCooldown()
+    {
+        // A 403/429 is the index asking us to wait, not an outage. While the breaker is
+        // skipping it, the line says so instead of calling the provider failed.
+        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["AviSeek"] = 12
+        };
+
+        var text = AvatarViewModel.FormatIndexStatus(
+            counts,
+            new[] { "AvatarRecovery", "PAW" },
+            1,
+            name => name.Equals("AvatarRecovery", StringComparison.OrdinalIgnoreCase) ? 48 : null);
+
+        Assert.Contains("AviSeek 12", text);
+        Assert.Contains("AvatarRecovery rate-limited", text);
+        Assert.Contains("PAW failed", text);
+        Assert.DoesNotContain("AvatarRecovery failed", text);
+    }
+
+    [Fact]
     public void CachedProbe_DropsFailuresSoAStaleFailureIsNeverShown()
     {
         var stored = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
