@@ -1533,11 +1533,15 @@ public class AvatarViewModelBrowseTests
 
             Assert.Contains("AviSeek rate-limited (40s)", vm.CommunityStatusText);
 
+            // The window ends: browse asks the index again by itself. The second refusal
+            // is a new, longer window, so the line counts that one instead of going stale.
             now = now.AddSeconds(41);
             vm.OnIndexCooldownTick();
+            await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The cooldown refresh stayed busy.");
 
+            Assert.Contains("AviSeek rate-limited (120s)", vm.CommunityStatusText);
             Assert.DoesNotContain("(40s)", vm.CommunityStatusText);
-            Assert.DoesNotContain("(60s)", vm.CommunityStatusText);
+            Assert.DoesNotContain("AviSeek failed", vm.CommunityStatusText);
         }
         finally
         {

@@ -1422,6 +1422,10 @@ public sealed class AvatarViewModel : ViewModelBase
 
     private readonly HashSet<string> _retryingRateLimitedIndexes = new(StringComparer.OrdinalIgnoreCase);
 
+    // Indexes that were cooling when the tab was left, so returning can refresh them
+    // if their window ended in the meantime.
+    private readonly List<string> _cooldownsPendingOnReturn = new();
+
     private int _indexCooldownAutoRetries;
 
     /// <summary>How many times one query may re-ask its cooling indexes by itself.</summary>
@@ -1485,15 +1489,40 @@ public sealed class AvatarViewModel : ViewModelBase
 
         _indexCooldownTimer?.Stop();
 
-        if (!CanRefreshAfterIndexCooldown())
+        if (CanRefreshAfterIndexCooldown())
         {
-            _retryingRateLimitedIndexes.Clear();
-            OnPropertyChanged(nameof(CommunityStatusText));
+            _indexCooldownAutoRetries++;
+            _ = RefreshAfterIndexCooldownAsync();
             return;
         }
 
-        _indexCooldownAutoRetries++;
-        _ = RefreshAfterIndexCooldownAsync();
+        if (string.IsNullOrWhiteSpace(GlobalSearchTerm))
+        {
+            if (BrowseBackoffActive || _browseRetryInFlight)
+            {
+                // Browse's own countdown retries this page, so keep the index marked as
+                // waiting instead of calling it failed in the meantime.
+                OnPropertyChanged(nameof(CommunityStatusText));
+                return;
+            }
+
+            if (IsBrowseTabActive &&
+                !IsGlobalBusy &&
+                _browsePage == 1 &&
+                _indexCooldownAutoRetries < MaxIndexCooldownAutoRetries)
+            {
+                // Browse owns the tab: ask the skipped index again now that its window is
+                // over, so the line and the list refresh without the reader clicking. A
+                // reader deeper in the list keeps their page; the refresh is not forced.
+                _indexCooldownAutoRetries++;
+                _retryingRateLimitedIndexes.Clear();
+                RefreshBrowse();
+                return;
+            }
+        }
+
+        _retryingRateLimitedIndexes.Clear();
+        OnPropertyChanged(nameof(CommunityStatusText));
     }
 
     /// <summary>
@@ -3708,13 +3737,18 @@ public sealed class AvatarViewModel : ViewModelBase
             {
                 _browseBackoffTimer?.Stop();
                 _indexCooldownTimer?.Stop();
+                _cooldownsPendingOnReturn.Clear();
+                _cooldownsPendingOnReturn.AddRange(_failedIndexes.Where(
+                    name => _api.ProviderCooldownSecondsRemaining(name) is not null));
                 return;
             }
 
             EnsureIndexCooldownTicker();
-            if (!AnyIndexCoolingDown && _failedIndexes.Count > 0)
+            var pendingCooldown = _cooldownsPendingOnReturn.Count > 0;
+            _cooldownsPendingOnReturn.Clear();
+            if (pendingCooldown && !AnyIndexCoolingDown)
             {
-                // The index window ran out while another tab was showing.
+                // The window ran out while another tab was showing: refresh now.
                 OnIndexCooldownTick();
             }
 

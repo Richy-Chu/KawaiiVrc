@@ -140,8 +140,10 @@ file inline and never freed it.
   by themselves. While that refresh runs the indexes read `rate-limited (retrying…)` instead of
   flashing `failed`. The refresh only runs for the query on screen, while the tab is active, and at
   most twice per query (`MaxIndexCooldownAutoRetries`), so a still-refusing index is not chased in a
-  loop. Browse keeps its own retry cadence; returning to the tab restarts the ticker, or refreshes
-  at once if the window ended while another tab was showing.
+  loop. When browse owns the tab, its own backoff keeps the index marked "retrying" while that
+  countdown runs; with no backoff scheduled, expiry reloads the browse list (`RefreshBrowse`, page 1
+  only, so a reader who paged deeper keeps their page). Returning to the tab restarts the ticker, or
+  refreshes at once if the window ended while another tab was showing.
 - **The breaker reads the same clock as the ticker.** `VrcApiClient.ProviderNow` goes through
   `TestHooks.UtcNow`, so `TheRateLimitedLineCountsDownWithTheWindow` advances time instead of
   waiting a minute.
