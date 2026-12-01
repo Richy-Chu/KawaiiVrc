@@ -1426,7 +1426,9 @@ public class AvatarViewModelBrowseTests
                 providers: new[] { "AvatarRecovery", "WorldBalancer" });
 
             Assert.Equal(1, handler.RecoveryRequests);
-            Assert.Equal(-1, first["AvatarRecovery"]);
+            // A refusal has its own probe value now, so the line can say "rate-limited"
+            // from this request's answer even if another request later clears the breaker.
+            Assert.Equal(VrcApiClient.RefusedIndexResult, first["AvatarRecovery"]);
             Assert.Equal(0, first["WorldBalancer"]);
 
             // A new query, so the remembered answer cannot hide the request.
@@ -1437,9 +1439,62 @@ public class AvatarViewModelBrowseTests
                 indexResults: second,
                 providers: new[] { "AvatarRecovery", "WorldBalancer" });
 
+            // A refusal is not retried, so the breaker is never asked again to refuse.
             Assert.Equal(1, handler.RecoveryRequests);
-            Assert.Equal(-1, second["AvatarRecovery"]);
+            Assert.Equal(VrcApiClient.RefusedIndexResult, second["AvatarRecovery"]);
             Assert.Equal(0, second["WorldBalancer"]);
+        }
+        finally
+        {
+            TestHooks.UseCommunityHandler(null);
+        }
+    }
+
+    private sealed class FlakyIndexHandler : HttpMessageHandler
+    {
+        private int _calls;
+
+        public int Calls => Volatile.Read(ref _calls);
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            if (Interlocked.Increment(ref _calls) == 1)
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.InternalServerError));
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    "[{\"id\":\"avtr_flaky1-0000-0000-0000-000000000001\",\"name\":\"Flaky\"}]",
+                    Encoding.UTF8,
+                    "application/json")
+            });
+        }
+    }
+
+    [Fact]
+    public async Task AnIndexThatDidNotAnswerIsAskedOnceMoreBeforeItIsCalledFailed()
+    {
+        // A 500 or a dropped body is not an outage. One sequential retry keeps a
+        // transient miss from being reported as a dead provider for the whole page.
+        var handler = new FlakyIndexHandler();
+        TestHooks.UseCommunityHandler(handler);
+        try
+        {
+            var probe = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var rows = await new VrcApiClient().SearchAllCommunityAvatarsAsync(
+                "flaky",
+                providerLimit: 10,
+                indexResults: probe,
+                providers: new[] { "PAW" });
+
+            Assert.Equal(2, handler.Calls);
+            Assert.Contains("PAW", probe.Keys);
+            Assert.True(probe["PAW"] > 0);
+            Assert.Contains(rows, avatar => avatar.SourceName == "PAW");
         }
         finally
         {

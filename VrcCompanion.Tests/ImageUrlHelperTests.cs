@@ -29,6 +29,35 @@ public class ImageUrlHelperTests
     }
 
     [Fact]
+    public void FullVrchatFileUrlBecomesAnAbsoluteThumbnailUrl()
+    {
+        // WorldBalancer lists the raw /file/…/file URL and no thumbnail. The rewrite used
+        // to drop the host and return a site-relative path, which the image loader could
+        // not fetch, so every one of its cards showed a letter instead of the picture.
+        var thumbnail = ImageUrlHelper.ToThumbnailUrl(
+            "https://api.vrchat.cloud/api/1/file/file_7dcbec32-15d7-428b-9290-425dcf36afe3/1/file");
+
+        Assert.Equal(
+            "https://api.vrchat.cloud/api/1/image/file_7dcbec32-15d7-428b-9290-425dcf36afe3/1/256",
+            thumbnail);
+    }
+
+    [Fact]
+    public void AWorldBalancerRowGetsAUsableThumbnail()
+    {
+        var avatar = new Avatar
+        {
+            Id = "avtr_00000000-0000-0000-0000-000000000001",
+            Name = "kamegirl",
+            ImageUrl = "https://api.vrchat.cloud/api/1/file/file_abc123/3/file"
+        };
+
+        Assert.Equal(
+            "https://api.vrchat.cloud/api/1/image/file_abc123/3/256",
+            avatar.ThumbnailUrl);
+    }
+
+    [Fact]
     public void OrdinaryCommunityImageUrlsAreUnchanged()
     {
         const string url = "https://db.vrcnext.com/thumbs/9f/avtr_23a53f41-81a5-4c25-a7b5-2e4d0d901dcf.webp";

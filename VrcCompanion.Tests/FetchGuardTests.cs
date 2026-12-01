@@ -180,6 +180,24 @@ public class FetchGuardTests
     }
 
     [Fact]
+    public void StatusLine_SaysRateLimitedWhenTheIndexRefusedThisRequest()
+    {
+        // The breaker's window can be cleared by a later successful request to the same
+        // index (a picture lookup, say), so the page has to remember that this request
+        // was refused. Without that, a rate limit was printed as "failed".
+        var text = AvatarViewModel.FormatIndexStatus(
+            new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["PAW"] = 20 },
+            new[] { "avtr.zip" },
+            2,
+            cooldownSeconds: null,
+            refused: new[] { "avtr.zip" });
+
+        Assert.Contains("PAW 20", text);
+        Assert.Contains("avtr.zip rate-limited", text);
+        Assert.DoesNotContain("avtr.zip failed", text);
+    }
+
+    [Fact]
     public void StatusLine_SaysRetryingWhileTheCooldownRefreshRuns()
     {
         // The ticker marks the indexes it is about to re-ask, so the line never flashes

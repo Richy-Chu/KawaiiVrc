@@ -6,13 +6,13 @@ KawaiiVrc is a WPF app (`VrcCompanion/`, net8.0-windows10.0.19041.0) with its xu
     dotnet build VrcCompanion.Tests/VrcCompanion.Tests.csproj -c Release -v q --nologo
     dotnet test VrcCompanion.Tests/VrcCompanion.Tests.csproj -c Release --no-build --nologo
 
-A full run is 1403 tests and takes about 7 minutes. CI builds with SDK 8, while a
+A full run is 1408 tests and takes about 7 minutes. CI builds with SDK 8, while a
 newer SDK may be the local default: to check SDK 8 compatibility, write a `global.json` with
 `{"sdk":{"version":"8.0.427","rollForward":"latestPatch"}}`, build, then delete it.
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.216**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.217**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -128,6 +128,37 @@ file inline and never freed it.
 
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
+
+### What 1.0.217 changed
+
+- **WorldBalancer cards show their pictures again.** `ImageUrlHelper.ToThumbnailUrl` turned a full
+  `https://api.vrchat.cloud/api/1/file/<id>/<version>/file` URL into a site-relative
+  `/api/1/image/<id>/<version>/256`. Nothing resolves that path, so every WorldBalancer row - the one
+  index that returns `imageUrl` and no `thumbnailImageUrl` - drew its initial instead of the avatar.
+  The rewrite keeps the URL's origin now. Measured live: 784 WorldBalancer rows for "egirl", all
+  `…/api/1/file/…/file`; every other index already returns a loadable thumbnail URL.
+- **A rate limit is not printed as an outage.** The line read only the breaker's window, and
+  `SendProviderAsync` clears that window on any later success from the same index (a picture lookup,
+  say), so a refused search fell back to `failed`. An index that answers 403/429/503 now records
+  `VrcApiClient.RefusedIndexResult` (-2) in the page probe, and `FormatIndexStatus` takes the refused
+  set: it prints `rate-limited` for that page even when the window is gone, and the seconds while one
+  is running. Anything else (HTML body, timeout, bad JSON) still prints `failed`.
+- **The fetch is no longer cut at 8 s.** A user's page showed eight indexes `failed` with two
+  answering; the same ten answered in 1.6 s from here. The federated deadline is 12 s (still under
+  the client's 15 s timeout), and every index that answered nothing at all - not a refusal - is asked
+  **once more, one at a time**, capped at three per search so an outage cannot cause a second
+  fan-out. A refusal is never retried.
+- **VRCDB's body fits now.** It ignores `n` and answers the whole match set; "egirl" measured 421 KB,
+  over the old 400 KB budget, so the read was cut and repaired. `MaxProviderBytes` is 1 MB and the
+  buffer comes from `ArrayPool<byte>`, so a federated search no longer allocates ten 1 MB arrays on
+  the large-object heap per request. `VrcdbFixtureTests` grows its saved records past the budget in
+  memory (the fixture is smaller than the budget now) and keeps proving the cut-and-repair path;
+  `ABodyThatFitsIsReadWholeWithoutRepair` pins the new size.
+- **Tests:** `FullVrchatFileUrlBecomesAnAbsoluteThumbnailUrl` and
+  `AWorldBalancerRowGetsAUsableThumbnail` (`ImageUrlHelperTests`),
+  `StatusLine_SaysRateLimitedWhenTheIndexRefusedThisRequest` (`FetchGuardTests`), and
+  `AnIndexThatDidNotAnswerIsAskedOnceMoreBeforeItIsCalledFailed` plus the updated
+  `AnIndexThatRefusesIsLeftAloneInsteadOfBeingAskedAgain` (`AvatarViewModelBrowseTests`).
 
 ### What 1.0.216 changed
 

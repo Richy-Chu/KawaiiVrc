@@ -750,6 +750,7 @@ public sealed class AvatarViewModel : ViewModelBase
     {
         _indexCounts.Clear();
         _failedIndexes.Clear();
+        _refusedIndexes.Clear();
         SetBrowseStatusCounts(_browsePage);
 
         BumpResultsPageToken();
@@ -774,6 +775,7 @@ public sealed class AvatarViewModel : ViewModelBase
         // an index can never claim rows that de-duplication removed.
         _indexCounts.Clear();
         _failedIndexes.Clear();
+        _refusedIndexes.Clear();
         if (_searchPage >= 1 && _searchPage <= _searchPages.Count)
         {
             foreach (var entry in CountBySource(_searchPages[_searchPage - 1]))
@@ -790,6 +792,10 @@ public sealed class AvatarViewModel : ViewModelBase
                 if (entry.Value < 0)
                 {
                     _failedIndexes.Add(entry.Key);
+                    if (entry.Value == VrcApiClient.RefusedIndexResult)
+                    {
+                        _refusedIndexes.Add(entry.Key);
+                    }
                 }
             }
         }
@@ -820,6 +826,11 @@ public sealed class AvatarViewModel : ViewModelBase
     private readonly SortedDictionary<string, int> _indexCounts = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<string> _failedIndexes = new();
 
+    // Indexes that refused this page's request (403/429/503) as opposed to not answering.
+    // The breaker's window can be cleared by a later successful request to the same index,
+    // and the line must still call this page's refusal a rate limit, not an outage.
+    private readonly HashSet<string> _refusedIndexes = new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>
     /// What each index did for the page you are looking at: rows it contributed, or
     /// "rate-limited" when it refused us and the app is skipping it, or "failed" when
@@ -835,7 +846,8 @@ public sealed class AvatarViewModel : ViewModelBase
                 _failedIndexes,
                 _lastGlobalQuery.Length == 0 ? _browsePage : _searchPage,
                 name => _api.ProviderCooldownSecondsRemaining(name) ??
-                        (_retryingRateLimitedIndexes.Contains(name) ? 0 : (int?)null));
+                        (_retryingRateLimitedIndexes.Contains(name) ? 0 : (int?)null),
+                _refusedIndexes);
 
             // While the browse index is cooling down, say so: a bare "failed" looks
             // like a stuck tab. Search results keep their own status untouched.
@@ -869,11 +881,12 @@ public sealed class AvatarViewModel : ViewModelBase
         IReadOnlyDictionary<string, int> counts,
         IEnumerable<string> failed,
         int page,
-        Func<string, int?>? cooldownSeconds = null)
+        Func<string, int?>? cooldownSeconds = null,
+        IReadOnlyCollection<string>? refused = null)
     {
         var entries = counts
             .Select(entry => (Name: entry.Key, Text: $"{entry.Key} {entry.Value}"))
-            .Concat(failed.Select(name => IndexOutcomeText(name, cooldownSeconds)))
+            .Concat(failed.Select(name => IndexOutcomeText(name, cooldownSeconds, refused)))
             .OrderBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase)
             .Select(entry => entry.Text)
             .ToList();
@@ -894,9 +907,12 @@ public sealed class AvatarViewModel : ViewModelBase
     /// </summary>
     private static (string Name, string Text) IndexOutcomeText(
         string name,
-        Func<string, int?>? cooldownSeconds)
+        Func<string, int?>? cooldownSeconds,
+        IReadOnlyCollection<string>? refused = null)
         => (name, cooldownSeconds?.Invoke(name) switch
         {
+            null when refused?.Contains(name, StringComparer.OrdinalIgnoreCase) == true
+                => $"{name} rate-limited",
             null => $"{name} failed",
             0 => $"{name} rate-limited (retrying…)",
             var seconds => $"{name} rate-limited ({seconds}s)"

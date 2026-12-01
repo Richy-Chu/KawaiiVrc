@@ -150,12 +150,17 @@ public static class ImageUrlHelper
             return url;
         }
 
-        var match = FileUrlRegex.Match(new Uri(url, UriKind.RelativeOrAbsolute).AbsolutePath);
+        var parsed = new Uri(url, UriKind.RelativeOrAbsolute);
+        var match = FileUrlRegex.Match(parsed.AbsolutePath);
         if (match.Success)
         {
             var fileId = match.Groups["fileId"].Value;
             var version = match.Groups["version"].Value;
-            return $"/api/1/image/{fileId}/{version}/{resolution}";
+            // Keep the host. WorldBalancer lists a full /file/…/file URL, and the old
+            // site-relative answer (/api/1/image/…) resolved against nothing, so every
+            // one of its cards fell back to a letter instead of the picture.
+            var origin = parsed.IsAbsoluteUri ? $"{parsed.Scheme}://{parsed.Authority}" : string.Empty;
+            return $"{origin}/api/1/image/{fileId}/{version}/{resolution}";
         }
 
         return url;

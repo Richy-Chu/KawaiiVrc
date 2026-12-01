@@ -2984,6 +2984,42 @@ public sealed class VrcApiClient : IDisposable
     }
 
     /// <summary>
+    /// One index's answer for a federated search. The VRCX providers share one URL
+    /// shape; avtr.icu and VRCNDb have their own. Kept in one place so the retry pass
+    /// asks exactly what the first pass asked.
+    /// </summary>
+    private Task<List<Avatar>> FetchOneSourceAsync(
+        string source,
+        string query,
+        int limit,
+        int providerLimit,
+        CancellationToken cancellationToken,
+        IDictionary<string, int> indexResults)
+    {
+        if (source.Equals("avtr.icu", StringComparison.OrdinalIgnoreCase))
+        {
+            return FetchCommunityAsync(
+                $"search?search={Uri.EscapeDataString(query.Trim())}&limit={limit}",
+                cancellationToken,
+                indexResults);
+        }
+
+        if (source.Equals("VRCNDb", StringComparison.OrdinalIgnoreCase))
+        {
+            return FetchVrcndbAsync(query.Trim(), providerLimit, 1, cancellationToken, indexResults);
+        }
+
+        var provider = VrcxProviders.First(entry =>
+            entry.Name.Equals(source, StringComparison.OrdinalIgnoreCase));
+        return FetchVrcxProviderAsync(
+            source,
+            $"{provider.Base}?search={Uri.EscapeDataString(query.Trim())}&n={providerLimit}&limit={providerLimit}",
+            providerLimit,
+            cancellationToken,
+            indexResults);
+    }
+
+    /// <summary>
     /// The federated request itself: every selected index is asked once, and each
     /// source is published as soon as it answers (see the memory above for repeats).
     /// </summary>
@@ -2997,48 +3033,40 @@ public sealed class VrcApiClient : IDisposable
         IReadOnlyCollection<string>? providers = null)
     {
         // A slow index used to hold back every result until the 15-second HTTP
-        // timeout. Give the whole federated request a short deadline and publish
-        // each source as soon as it answers.
+        // timeout. Give the whole federated request a bounded deadline and publish
+        // each source as soon as it answers. AviSeek is measured at ~6 s on a rare
+        // term, and 8 s cut the tail off on a loaded connection, which read as a
+        // dead index; 12 s still stays under the HTTP client's own timeout.
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(TimeSpan.FromSeconds(8));
+        deadline.CancelAfter(TimeSpan.FromSeconds(12));
         var token = deadline.Token;
 
-        var pending = new List<(string Source, Task<List<Avatar>> Task, Dictionary<string, int> Probe)>();
-        foreach (var provider in VrcxProviders.Where(provider => IncludesProvider(providers, provider.Name)))
-        {
-            var probe = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            pending.Add((
-                provider.Name,
-                FetchVrcxProviderAsync(
-                    provider.Name,
-                    $"{provider.Base}?search={Uri.EscapeDataString(query.Trim())}&n={providerLimit}&limit={providerLimit}",
-                    providerLimit,
-                    token,
-                    probe),
-                probe));
-        }
-
+        var sources = VrcxProviders
+            .Where(provider => IncludesProvider(providers, provider.Name))
+            .Select(provider => provider.Name)
+            .ToList();
         if (IncludesProvider(providers, "avtr.icu"))
         {
-            var avtrProbe = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            pending.Add((
-                "avtr.icu",
-                FetchCommunityAsync(
-                    $"search?search={Uri.EscapeDataString(query.Trim())}&limit={limit}",
-                    token,
-                    avtrProbe),
-                avtrProbe));
+            sources.Add("avtr.icu");
         }
 
         if (IncludesProvider(providers, "VRCNDb"))
         {
-            var vrcndbProbe = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            pending.Add((
-                "VRCNDb",
-                FetchVrcndbAsync(query.Trim(), providerLimit, 1, token, vrcndbProbe),
-                vrcndbProbe));
+            sources.Add("VRCNDb");
         }
 
+        var pending = new List<(string Source, Task<List<Avatar>> Task, Dictionary<string, int> Probe)>();
+        foreach (var source in sources)
+        {
+            var probe = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            pending.Add((
+                source,
+                FetchOneSourceAsync(source, query, limit, providerLimit, token, probe),
+                probe));
+        }
+
+        // Indexes that never answered at all, for the one sequential retry below.
+        var unanswered = new List<(string Source, Dictionary<string, int> Probe)>();
         var merged = new List<Avatar>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         while (pending.Count > 0)
@@ -3071,6 +3099,12 @@ public sealed class VrcApiClient : IDisposable
             }
 
             MergeIndexResults(indexResults, entry.Probe);
+            if (entry.Probe.TryGetValue(entry.Source, out var outcome) &&
+                outcome < 0 &&
+                outcome != RefusedIndexResult)
+            {
+                unanswered.Add((entry.Source, entry.Probe));
+            }
 
             var newlyAdded = new List<Avatar>();
             foreach (var avatar in page)
@@ -3090,6 +3124,61 @@ public sealed class VrcApiClient : IDisposable
             if (newlyAdded.Count > 0)
             {
                 onPartial?.Invoke(entry.Source, newlyAdded);
+            }
+        }
+
+        // One more try, one index at a time, for the indexes that did not answer. A
+        // dropped connection or a stalled body is not an outage, and this keeps a
+        // transient miss from being reported as a dead provider for the whole page.
+        // A refusal is never retried: the breaker is deliberately skipping that index,
+        // and asking again is what turned a pause into a ban.
+        var retries = 0;
+        foreach (var (source, probe) in unanswered)
+        {
+            // At most three: an outage affecting every index must not turn one search
+            // into a second full fan-out a moment later.
+            if (retries >= 3 || token.IsCancellationRequested || ProviderIsCoolingDown(source))
+            {
+                continue;
+            }
+
+            retries++;
+
+            var retryProbe = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            List<Avatar> retried;
+            try
+            {
+                retried = await FetchOneSourceAsync(
+                    source, query, limit, providerLimit, token, retryProbe);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                System.Diagnostics.Debug.WriteLine($"index retry {source}: {ex.Message}");
+                continue;
+            }
+
+            // The retry's own answer replaces the first miss in this page's probe.
+            foreach (var pair in retryProbe)
+            {
+                probe[pair.Key] = pair.Value;
+            }
+
+            MergeIndexResults(indexResults, probe);
+
+            var retriedRows = new List<Avatar>();
+            foreach (var avatar in retried)
+            {
+                if (seen.Add(avatar.Id))
+                {
+                    avatar.SourceName = source;
+                    merged.Add(avatar);
+                    retriedRows.Add(avatar);
+                }
+            }
+
+            if (retriedRows.Count > 0)
+            {
+                onPartial?.Invoke(source, retriedRows);
             }
         }
 
@@ -3159,7 +3248,7 @@ public sealed class VrcApiClient : IDisposable
         var results = new List<Avatar>();
         if (ProviderIsCoolingDown("VRCNDb"))
         {
-            MarkIndexResult(indexResults, "VRCNDb", -1);
+            MarkIndexResult(indexResults, "VRCNDb", RefusedIndexResult);
             return results;
         }
 
@@ -3180,7 +3269,10 @@ public sealed class VrcApiClient : IDisposable
             if (!response.IsSuccessStatusCode)
             {
                 System.Diagnostics.Debug.WriteLine($"VRCNDb: HTTP {(int)response.StatusCode}");
-                MarkIndexResult(indexResults, "VRCNDb", -1);
+                MarkIndexResult(
+                    indexResults,
+                    "VRCNDb",
+                    IsRefusalStatus((int)response.StatusCode) ? RefusedIndexResult : -1);
                 return results;
             }
 
@@ -3266,7 +3358,20 @@ public sealed class VrcApiClient : IDisposable
     // VRCDB answers a 80-row request with 1000 rows (~460 KB) and WorldBalancer
     // with 889, so the budget is sized to hold far more rows than the cap needs
     // while refusing oversized bodies outright.
-    internal const int MaxProviderBytes = 400_000;
+    // VRCDB ignores every row-count parameter and answers an 80-row request with its
+    // whole match set (421 KB measured for "egirl"), so the budget has to hold that
+    // without cutting: a repaired cut is what made VRCDB read as "failed".
+    internal const int MaxProviderBytes = 1_048_576;
+
+    /// <summary>
+    /// The probe value for an index that refused this request (403/429/503). A refusal
+    /// is the index asking for a pause, not an outage, so the status line can say
+    /// "rate-limited" from this request's own answer even after another successful
+    /// request to the same index has cleared the breaker's window.
+    /// </summary>
+    internal const int RefusedIndexResult = -2;
+
+    internal static bool IsRefusalStatus(int status) => status is 403 or 429 or 503;
 
     /// <summary>How wide one VRCNDb window may get when a later page is asked for.</summary>
     private const int MaxVrcndbRows = 300;
@@ -3276,32 +3381,42 @@ public sealed class VrcApiClient : IDisposable
         CancellationToken cancellationToken)
     {
         await using var stream = await content.ReadAsStreamAsync(cancellationToken);
-        var buffer = new byte[MaxProviderBytes];
-        var total = 0;
-        int read;
-        while (total < buffer.Length &&
-               (read = await stream.ReadAsync(buffer.AsMemory(total, buffer.Length - total), cancellationToken)) > 0)
+        // Pooled: a 1 MB array per request is a large-object allocation, and a federated
+        // search runs ten of these at once.
+        var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(MaxProviderBytes);
+        try
         {
-            total += read;
-        }
+            var total = 0;
+            int read;
+            while (total < MaxProviderBytes &&
+                   (read = await stream.ReadAsync(
+                       buffer.AsMemory(total, MaxProviderBytes - total), cancellationToken)) > 0)
+            {
+                total += read;
+            }
 
-        var text = System.Text.Encoding.UTF8.GetString(buffer, 0, total);
-        if (total < buffer.Length)
+            var text = System.Text.Encoding.UTF8.GetString(buffer, 0, total);
+            if (total < MaxProviderBytes)
+            {
+                return text;
+            }
+
+            var repaired = RepairTruncatedJson(text);
+            if (repaired is null)
+            {
+                // The cut landed before even one complete record: keep it visible in
+                // the log rather than failing as if the index had nothing to say.
+                System.Diagnostics.Debug.WriteLine(
+                    "Provider body was truncated before any complete record; ignoring it.");
+                return string.Empty;
+            }
+
+            return repaired;
+        }
+        finally
         {
-            return text;
+            System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
         }
-
-        var repaired = RepairTruncatedJson(text);
-        if (repaired is null)
-        {
-            // The cut landed before even one complete record: keep it visible in
-            // the log rather than failing as if the index had nothing to say.
-            System.Diagnostics.Debug.WriteLine(
-                "Provider body was truncated before any complete record; ignoring it.");
-            return string.Empty;
-        }
-
-        return repaired;
     }
 
     /// <summary>
@@ -3685,7 +3800,7 @@ public sealed class VrcApiClient : IDisposable
     {
         if (ProviderIsCoolingDown(name))
         {
-            MarkIndexResult(indexResults, name, -1);
+            MarkIndexResult(indexResults, name, RefusedIndexResult);
             return new List<Avatar>();
         }
 
@@ -3698,7 +3813,10 @@ public sealed class VrcApiClient : IDisposable
             if (!response.IsSuccessStatusCode)
             {
                 System.Diagnostics.Debug.WriteLine($"{name}: HTTP {(int)response.StatusCode}");
-                MarkIndexResult(indexResults, name, -1);
+                MarkIndexResult(
+                    indexResults,
+                    name,
+                    IsRefusalStatus((int)response.StatusCode) ? RefusedIndexResult : -1);
                 return new List<Avatar>();
             }
 
@@ -3824,7 +3942,7 @@ public sealed class VrcApiClient : IDisposable
 
         if (ProviderIsCoolingDown("AviSeek"))
         {
-            MarkIndexResult(indexResults, "AviSeek", -1);
+            MarkIndexResult(indexResults, "AviSeek", RefusedIndexResult);
             return results;
         }
 
@@ -3838,7 +3956,10 @@ public sealed class VrcApiClient : IDisposable
             if (!response.IsSuccessStatusCode)
             {
                 System.Diagnostics.Debug.WriteLine($"AviSeek latest: HTTP {(int)response.StatusCode}");
-                MarkIndexResult(indexResults, "AviSeek", -1);
+                MarkIndexResult(
+                    indexResults,
+                    "AviSeek",
+                    IsRefusalStatus((int)response.StatusCode) ? RefusedIndexResult : -1);
                 return results;
             }
 
@@ -3911,7 +4032,7 @@ public sealed class VrcApiClient : IDisposable
         var results = new List<Avatar>();
         if (ProviderIsCoolingDown("avtr.icu"))
         {
-            MarkIndexResult(indexResults, "avtr.icu", -1);
+            MarkIndexResult(indexResults, "avtr.icu", RefusedIndexResult);
             return results;
         }
 
@@ -3925,7 +4046,10 @@ public sealed class VrcApiClient : IDisposable
             if (!response.IsSuccessStatusCode)
             {
                 System.Diagnostics.Debug.WriteLine($"avtr.icu {path}: {(int)response.StatusCode}");
-                MarkIndexResult(indexResults, "avtr.icu", -1);
+                MarkIndexResult(
+                    indexResults,
+                    "avtr.icu",
+                    IsRefusalStatus((int)response.StatusCode) ? RefusedIndexResult : -1);
                 return results;
             }
 
