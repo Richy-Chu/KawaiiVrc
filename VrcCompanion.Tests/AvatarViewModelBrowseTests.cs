@@ -1513,6 +1513,81 @@ public class AvatarViewModelBrowseTests
     }
 
     [Fact]
+    public async Task TheRateLimitedLineCountsDownWithTheWindow()
+    {
+        // The countdown reads the same clock the breaker does, so the line ticks down
+        // without another search and never keeps a window that has already expired.
+        var now = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+        TestHooks.UtcNow = () => now;
+        TestHooks.UseCommunityHandler(new RefusingCatalogHandler());
+        try
+        {
+            var vm = new AvatarViewModel(new VrcApiClient());
+            vm.BrowseCatalog();
+            await Settle.UntilAsync(() => !vm.IsGlobalBusy, "The avatar view stayed busy.");
+
+            Assert.Contains("AviSeek rate-limited (60s)", vm.CommunityStatusText);
+
+            now = now.AddSeconds(20);
+            vm.OnIndexCooldownTick();
+
+            Assert.Contains("AviSeek rate-limited (40s)", vm.CommunityStatusText);
+
+            now = now.AddSeconds(41);
+            vm.OnIndexCooldownTick();
+
+            Assert.DoesNotContain("(40s)", vm.CommunityStatusText);
+            Assert.DoesNotContain("(60s)", vm.CommunityStatusText);
+        }
+        finally
+        {
+            TestHooks.UseCommunityHandler(null);
+        }
+    }
+
+    [Fact]
+    public void ThePlatformFilterKeepsRowsThatDoNotReportPlatforms()
+    {
+        // avtrDB, VRCDB, PAW, NSVR, avtr.zip, WorldBalancer and VRCNDb do not report
+        // platform bundles. A filter must not turn that silence into an exclusion, or
+        // choosing "PC" would hide most indexes instead of narrowing their rows.
+        var vm = new AvatarViewModel(new VrcApiClient());
+
+        var pcOnly = new Avatar
+        {
+            Id = "avtr_pc",
+            Name = "PC only",
+            UnityPackages = new List<AvatarUnityPackage>
+            {
+                new() { Platform = "standalonewindows", PerformanceRating = "Good" }
+            }
+        };
+        var questOnly = new Avatar
+        {
+            Id = "avtr_quest",
+            Name = "Quest only",
+            UnityPackages = new List<AvatarUnityPackage>
+            {
+                new() { Platform = "android", PerformanceRating = "Good" }
+            }
+        };
+        var unknown = new Avatar { Id = "avtr_unknown", Name = "No bundles listed" };
+
+        Assert.True(vm.MatchesPlatform(pcOnly));
+        Assert.True(vm.MatchesPlatform(questOnly));
+
+        vm.SelectedPlatform = "PC";
+        Assert.True(vm.MatchesPlatform(pcOnly));
+        Assert.False(vm.MatchesPlatform(questOnly));
+        Assert.True(vm.MatchesPlatform(unknown));
+
+        vm.SelectedPlatform = "Quest";
+        Assert.False(vm.MatchesPlatform(pcOnly));
+        Assert.True(vm.MatchesPlatform(questOnly));
+        Assert.True(vm.MatchesPlatform(unknown));
+    }
+
+    [Fact]
     public async Task TheIndexesWithAnEdgeRuleAreAskedTheWayItAccepts()
     {
         // Measured 2026-11-30: WorldBalancer and AvatarRecovery answer 403 to a

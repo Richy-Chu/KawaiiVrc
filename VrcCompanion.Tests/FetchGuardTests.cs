@@ -174,9 +174,24 @@ public class FetchGuardTests
             name => name.Equals("AvatarRecovery", StringComparison.OrdinalIgnoreCase) ? 48 : null);
 
         Assert.Contains("AviSeek 12", text);
-        Assert.Contains("AvatarRecovery rate-limited", text);
+        Assert.Contains("AvatarRecovery rate-limited (48s)", text);
         Assert.Contains("PAW failed", text);
         Assert.DoesNotContain("AvatarRecovery failed", text);
+    }
+
+    [Fact]
+    public void StatusLine_SaysRetryingWhileTheCooldownRefreshRuns()
+    {
+        // The ticker marks the indexes it is about to re-ask, so the line never flashes
+        // a bare "failed" between the window ending and the fresh answer landing.
+        var text = AvatarViewModel.FormatIndexStatus(
+            new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase),
+            new[] { "PAW" },
+            1,
+            _ => 0);
+
+        Assert.Contains("PAW rate-limited (retrying…)", text);
+        Assert.DoesNotContain("PAW failed", text);
     }
 
     [Fact]

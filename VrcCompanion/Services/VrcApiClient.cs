@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
@@ -2040,6 +2041,10 @@ public sealed class VrcApiClient : IDisposable
         _communityHttp = handler is null
             ? null
             : new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
+
+        // A swapped pipeline is a new run: forget what the previous one learned.
+        ProviderSupportsFileIdLookup.Clear();
+        FileIdMisses.Clear();
     }
 
     /// <summary>
@@ -2339,45 +2344,58 @@ public sealed class VrcApiClient : IDisposable
             return remembered;
         }
 
+        // A picture already searched for and not found is not asked again for a while:
+        // most unknown pictures belong to private avatars, and re-running the whole
+        // index list for them on every profile refresh is what caused the rate limits.
+        if (FileIdMisses.TryGetValue(fileId, out var missedAt) &&
+            DateTimeOffset.UtcNow - missedAt < FileIdMissTtl)
+        {
+            return null;
+        }
+
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(5));
         var token = deadline.Token;
 
-        var tasks = VrcxProviders.Select(provider => FetchVrcxAvatarByFileIdAsync(
-            provider.Name,
-            $"{provider.Base}?fileId={Uri.EscapeDataString(fileId)}",
-            token)).ToList();
-        // VRCNext resolves pictures in one batch call rather than through the
-        // VRCX search protocol. It is a useful extra source and often answers
-        // when a search-only provider does not support ?fileId=.
-        tasks.Add(FetchAvtrIcuByFileIdAsync(fileId, token));
-
-        // Return the first hit instead of waiting for every index. One slow or
-        // dead provider should not add five seconds to opening a profile.
-        while (tasks.Count > 0)
+        // Ask one index at a time, the ones that answer ?fileId= first. A picture that
+        // no index lists is the common case (private avatars), and ten simultaneous
+        // requests for every profile is exactly the burst that gets an installation
+        // rate-limited. Each attempt has its own short deadline so one slow index
+        // cannot use up the whole window.
+        const int wave = 3;
+        for (var start = 0; start < FileIdResolutionOrder.Length; start += wave)
         {
-            var completed = await Task.WhenAny(tasks);
-            tasks.Remove(completed);
+            var attempts = FileIdResolutionOrder
+                .Skip(start)
+                .Take(wave)
+                .Select(name => TryResolveByFileIdAsync(name, fileId, token))
+                .ToList();
 
-            Avatar? direct;
-            try
+            while (attempts.Count > 0)
             {
-                direct = await completed;
-            }
-            catch (OperationCanceledException)
-            {
-                return null;
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine($"avatar image index: {ex.Message}");
-                direct = null;
-            }
+                var completed = await Task.WhenAny(attempts);
+                attempts.Remove(completed);
 
-            if (direct is not null)
-            {
-                AvatarLookupCache.Remember(direct);
-                return direct;
+                Avatar? direct;
+                try
+                {
+                    direct = await completed;
+                }
+                catch (OperationCanceledException)
+                {
+                    return null;
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"avatar image index: {ex.Message}");
+                    direct = null;
+                }
+
+                if (direct is not null)
+                {
+                    AvatarLookupCache.Remember(direct);
+                    return direct;
+                }
             }
         }
 
@@ -2385,6 +2403,7 @@ public sealed class VrcApiClient : IDisposable
         // chance when the person is using an avatar they published themselves.
         if (string.IsNullOrWhiteSpace(authorId))
         {
+            RememberFileIdMiss(fileId, token);
             return null;
         }
 
@@ -2396,6 +2415,11 @@ public sealed class VrcApiClient : IDisposable
                 cancellationToken: token);
             var matched = authored.FirstOrDefault(avatar =>
                 string.Equals(ExtractAvatarFileId(avatar.ImageUrl), fileId, StringComparison.Ordinal));
+            if (matched is null)
+            {
+                RememberFileIdMiss(fileId, token);
+            }
+
             AvatarLookupCache.Remember(matched);
             return matched;
         }
@@ -2407,6 +2431,82 @@ public sealed class VrcApiClient : IDisposable
         {
             System.Diagnostics.Debug.WriteLine($"avatar image lookup: {ex.Message}");
             return null;
+        }
+    }
+
+    /// <summary>
+    /// Indexes that can answer ?fileId=, most likely first. avtr.icu resolves through
+    /// VRCNext's QUERY map, so it goes first; the VRCX providers follow. An index that
+    /// answered 404/405/422 is dropped for the session by the capability cache.
+    /// </summary>
+    private static readonly string[] FileIdResolutionOrder =
+    {
+        "avtr.icu",
+        "avtrDB",
+        "AviSeek",
+        "NSVR",
+        "PAW",
+        "avtr.zip",
+        "WorldBalancer",
+        "AvatarRecovery",
+        "VRCDB"
+    };
+
+    private static readonly ConcurrentDictionary<string, bool> ProviderSupportsFileIdLookup =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly ConcurrentDictionary<string, DateTimeOffset> FileIdMisses =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly TimeSpan FileIdMissTtl = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// One picture lookup against one index, with its own short deadline. A provider
+    /// that said it does not implement ?fileId= is never asked again in this session.
+    /// </summary>
+    private async Task<Avatar?> TryResolveByFileIdAsync(
+        string name,
+        string fileId,
+        CancellationToken cancellationToken)
+    {
+        if (ProviderSupportsFileIdLookup.TryGetValue(name, out var supported) && !supported)
+        {
+            return null;
+        }
+
+        using var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        attempt.CancelAfter(TimeSpan.FromMilliseconds(1400));
+        try
+        {
+            if (name.Equals("avtr.icu", StringComparison.OrdinalIgnoreCase))
+            {
+                return await FetchAvtrIcuByFileIdAsync(fileId, attempt.Token);
+            }
+
+            var provider = VrcxProviders.FirstOrDefault(entry =>
+                entry.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+            if (provider.Name is null)
+            {
+                return null;
+            }
+
+            return await FetchVrcxAvatarByFileIdAsync(
+                name,
+                $"{provider.Base}?fileId={Uri.EscapeDataString(fileId)}",
+                attempt.Token);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+
+    private static void RememberFileIdMiss(string fileId, CancellationToken token)
+    {
+        // Only a completed search is a miss: a cancelled or timed-out one proves nothing.
+        if (!token.IsCancellationRequested)
+        {
+            FileIdMisses[fileId] = DateTimeOffset.UtcNow;
         }
     }
 
@@ -2547,11 +2647,23 @@ public sealed class VrcApiClient : IDisposable
             using var response = await SendProviderAsync(name, request, cancellationToken);
             if (!response.IsSuccessStatusCode)
             {
+                if ((int)response.StatusCode is 404 or 405 or 422 or 501)
+                {
+                    // The endpoint does not implement ?fileId=: stop asking it for one.
+                    ProviderSupportsFileIdLookup[name] = false;
+                }
+
                 return null;
             }
 
             var body = await ReadLimitedBodyAsync(response.Content, cancellationToken);
-            return ParseVrcxAvatarObject(body, name);
+            var avatar = ParseVrcxAvatarObject(body, name);
+            if (avatar is not null)
+            {
+                ProviderSupportsFileIdLookup[name] = true;
+            }
+
+            return avatar;
         }
         catch (Exception ex)
         {
@@ -2595,7 +2707,13 @@ public sealed class VrcApiClient : IDisposable
             }
 
             var body = await ReadLimitedBodyAsync(response.Content, cancellationToken);
-            return ParseAvtrIcuAvatarObject(body, fileId);
+            var avatar = ParseAvtrIcuAvatarObject(body, fileId);
+            if (avatar is not null)
+            {
+                ProviderSupportsFileIdLookup["avtr.icu"] = true;
+            }
+
+            return avatar;
         }
         catch (Exception ex)
         {
@@ -3413,6 +3531,19 @@ public sealed class VrcApiClient : IDisposable
         }
     }
 
+    /// <summary>
+    /// The clock the breaker reads. A cooldown is a wall-clock window, so a test moves
+    /// the same clock the status-line countdown reads instead of waiting a minute.
+    /// </summary>
+    private static DateTimeOffset ProviderNow
+    {
+        get
+        {
+            var now = TestHooks.UtcNow();
+            return new DateTimeOffset(DateTime.SpecifyKind(now, DateTimeKind.Utc), TimeSpan.Zero);
+        }
+    }
+
     private readonly object _providerCooldownGate = new();
     private readonly Dictionary<string, DateTimeOffset> _providerCooldownUntil =
         new(StringComparer.OrdinalIgnoreCase);
@@ -3437,7 +3568,7 @@ public sealed class VrcApiClient : IDisposable
                 return false;
             }
 
-            if (DateTimeOffset.UtcNow < until)
+            if (ProviderNow < until)
             {
                 return true;
             }
@@ -3463,7 +3594,7 @@ public sealed class VrcApiClient : IDisposable
                 window = ProviderCooldownCeiling;
             }
 
-            _providerCooldownUntil[name] = DateTimeOffset.UtcNow + window;
+            _providerCooldownUntil[name] = ProviderNow + window;
             System.Diagnostics.Debug.WriteLine(
                 $"{name}: HTTP {status}, cooling down for {window.TotalSeconds:0}s");
         }
@@ -3492,7 +3623,7 @@ public sealed class VrcApiClient : IDisposable
                 return null;
             }
 
-            var remaining = until - DateTimeOffset.UtcNow;
+            var remaining = until - ProviderNow;
             if (remaining <= TimeSpan.Zero)
             {
                 _providerCooldownUntil.Remove(name);
@@ -3513,7 +3644,7 @@ public sealed class VrcApiClient : IDisposable
 
         if (retry?.Date is { } date)
         {
-            var wait = date - DateTimeOffset.UtcNow;
+            var wait = date - ProviderNow;
             if (wait > TimeSpan.Zero)
             {
                 return wait;

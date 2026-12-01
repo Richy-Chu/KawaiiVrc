@@ -4261,6 +4261,13 @@
                                               VerticalAlignment="Center"
                                               Margin="8,0,0,0"
                                               ToolTip="Hide private avatars from results" />
+                                    <ComboBox Style="{StaticResource MediaFilterCombo}"
+                                              Width="92"
+                                              Margin="10,0,0,0"
+                                              VerticalAlignment="Center"
+                                              ItemsSource="{Binding AvatarViewModel.PlatformFilterOptions}"
+                                              SelectedItem="{Binding AvatarViewModel.SelectedPlatform, Mode=TwoWay}"
+                                              ToolTip="Only show avatars that publish a bundle for this platform" />
                                     <Button Style="{StaticResource SecondaryButton}"
                                             Content="Refresh browse"
                                             Padding="12,6"

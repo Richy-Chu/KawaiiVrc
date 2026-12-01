@@ -521,9 +521,9 @@ public sealed class AvatarViewModel : ViewModelBase
             .OrderBy(name => name, StringComparer.OrdinalIgnoreCase));
 
     private string SearchCacheKey =>
-        $"{GlobalSearchTerm.Trim().ToLowerInvariant()}|{PublicOnly}|{ProviderFilterCacheKey}";
+        $"{GlobalSearchTerm.Trim().ToLowerInvariant()}|{PublicOnly}|{_platformFilter}|{ProviderFilterCacheKey}";
 
-    private async Task StartSearchAsync()
+    private async Task StartSearchAsync(bool bypassCache = false)
     {
         if (IsGlobalBusy)
         {
@@ -535,7 +535,14 @@ public sealed class AvatarViewModel : ViewModelBase
         _indexCounts.Clear();
         _searchPage = 0;
 
-        if (_searchCache.TryGetValue(SearchCacheKey, out var cached) &&
+        // A fresh user search starts a new retry budget; the cooldown refresh keeps it.
+        if (!bypassCache)
+        {
+            _indexCooldownAutoRetries = 0;
+            _retryingRateLimitedIndexes.Clear();
+        }
+
+        if (!bypassCache && _searchCache.TryGetValue(SearchCacheKey, out var cached) &&
             DateTime.UtcNow - cached.FetchedAt < SearchCacheTtl)
         {
             _lastGlobalQuery = GlobalSearchTerm.Trim();
@@ -793,6 +800,7 @@ public sealed class AvatarViewModel : ViewModelBase
         _communitySourceCount = _indexCounts
             .Count(entry => !entry.Key.Equals("VRChat", StringComparison.OrdinalIgnoreCase));
         _pageVrchatRows = _indexCounts.TryGetValue("VRChat", out var pageVrchat) ? pageVrchat : 0;
+        EnsureIndexCooldownTicker();
         OnPropertyChanged(nameof(CommunityStatusText));
         OnPropertyChanged(nameof(GlobalSummaryText));
         OnPropertyChanged(nameof(HasNextGlobal));
@@ -826,7 +834,8 @@ public sealed class AvatarViewModel : ViewModelBase
                 _indexCounts,
                 _failedIndexes,
                 _lastGlobalQuery.Length == 0 ? _browsePage : _searchPage,
-                _api.ProviderCooldownSecondsRemaining);
+                name => _api.ProviderCooldownSecondsRemaining(name) ??
+                        (_retryingRateLimitedIndexes.Contains(name) ? 0 : (int?)null));
 
             // While the browse index is cooling down, say so: a bare "failed" looks
             // like a stuck tab. Search results keep their own status untouched.
@@ -886,9 +895,12 @@ public sealed class AvatarViewModel : ViewModelBase
     private static (string Name, string Text) IndexOutcomeText(
         string name,
         Func<string, int?>? cooldownSeconds)
-        => (name, cooldownSeconds?.Invoke(name) is null
-            ? $"{name} failed"
-            : $"{name} rate-limited");
+        => (name, cooldownSeconds?.Invoke(name) switch
+        {
+            null => $"{name} failed",
+            0 => $"{name} rate-limited (retrying…)",
+            var seconds => $"{name} rate-limited ({seconds}s)"
+        });
 
     private int _browsePage = 1;
 
@@ -1277,6 +1289,37 @@ public sealed class AvatarViewModel : ViewModelBase
         }
     }
 
+    private const string AnyPlatform = "Any";
+
+    private string _platformFilter = AnyPlatform;
+
+    /// <summary>
+    /// Narrows results to avatars that publish a bundle for one platform. The filter is
+    /// applied to every index's rows here rather than sent as a request parameter: only
+    /// avtr.icu documents a platform filter, the other endpoints ignore unknown
+    /// parameters, and avtr.zip answers 429 to one — so sending it would add requests
+    /// without adding filtering.
+    /// </summary>
+    public string SelectedPlatform
+    {
+        get => _platformFilter;
+        set
+        {
+            var chosen = string.IsNullOrWhiteSpace(value) ? AnyPlatform : value.Trim();
+            if (!SetProperty(ref _platformFilter, chosen))
+            {
+                return;
+            }
+
+            if (!string.IsNullOrWhiteSpace(GlobalSearchTerm))
+            {
+                _ = SearchGlobalAsync(append: false);
+            }
+        }
+    }
+
+    public IReadOnlyList<string> PlatformFilterOptions { get; } = new[] { AnyPlatform, "PC", "Quest", "iOS" };
+
     /// <summary>True while a recent browse failure is still cooling down.</summary>
     private bool BrowseBackoffActive
         => _browseFailureStreak > 0 && TestHooks.UtcNow() < _browseRetryAfterUtc;
@@ -1375,6 +1418,113 @@ public sealed class AvatarViewModel : ViewModelBase
         StartAutomaticBrowseRetry(loadMore: true, retryPage: _browsePage + 1);
     }
 
+    private DispatcherTimer? _indexCooldownTimer;
+
+    private readonly HashSet<string> _retryingRateLimitedIndexes = new(StringComparer.OrdinalIgnoreCase);
+
+    private int _indexCooldownAutoRetries;
+
+    /// <summary>How many times one query may re-ask its cooling indexes by itself.</summary>
+    private const int MaxIndexCooldownAutoRetries = 2;
+
+    /// <summary>True while a failed index still has a breaker window running.</summary>
+    private bool AnyIndexCoolingDown
+        => _failedIndexes.Any(name => _api.ProviderCooldownSecondsRemaining(name) is not null);
+
+    /// <summary>
+    /// Repaints the index cooldowns once a second, the way browse's backoff ticker does,
+    /// so the line counts down instead of freezing on the value it had at failure time.
+    /// </summary>
+    private void EnsureIndexCooldownTicker()
+    {
+        if (!AnyIndexCoolingDown)
+        {
+            _indexCooldownTimer?.Stop();
+            return;
+        }
+
+        if (_indexCooldownTimer is null)
+        {
+            _indexCooldownTimer = new DispatcherTimer(DispatcherPriority.Background)
+            {
+                Interval = TimeSpan.FromSeconds(1)
+            };
+            _indexCooldownTimer.Tick += (_, _) => OnIndexCooldownTick();
+        }
+
+        if (!_indexCooldownTimer.IsEnabled)
+        {
+            _indexCooldownTimer.Start();
+        }
+    }
+
+    /// <summary>
+    /// One tick of the per-index countdown. The line shows the seconds left; when the
+    /// last window runs out the same query is asked once more, so "rate-limited" clears
+    /// by itself instead of waiting for the reader to search again.
+    /// </summary>
+    internal void OnIndexCooldownTick()
+    {
+        var cooling = _failedIndexes
+            .Where(name => _api.ProviderCooldownSecondsRemaining(name) is not null)
+            .ToList();
+
+        if (cooling.Count == 0)
+        {
+            // Keep the indexes that were cooling on screen as "retrying" until the
+            // refresh lands, so the line never flashes a bare "failed" in between.
+            _retryingRateLimitedIndexes.UnionWith(_failedIndexes);
+        }
+
+        OnPropertyChanged(nameof(CommunityStatusText));
+
+        if (cooling.Count > 0)
+        {
+            return;
+        }
+
+        _indexCooldownTimer?.Stop();
+
+        if (!CanRefreshAfterIndexCooldown())
+        {
+            _retryingRateLimitedIndexes.Clear();
+            OnPropertyChanged(nameof(CommunityStatusText));
+            return;
+        }
+
+        _indexCooldownAutoRetries++;
+        _ = RefreshAfterIndexCooldownAsync();
+    }
+
+    /// <summary>
+    /// A refresh only makes sense for the query on screen: browse keeps its own retry
+    /// cadence, and an edit that has not been searched yet must not be searched for the
+    /// reader. The cap stops a still-refusing index from being chased in a loop.
+    /// </summary>
+    private bool CanRefreshAfterIndexCooldown()
+        => !IsGlobalBusy
+           && IsBrowseTabActive
+           && _indexCooldownAutoRetries < MaxIndexCooldownAutoRetries
+           && !string.IsNullOrWhiteSpace(_lastGlobalQuery)
+           && string.Equals(GlobalSearchTerm.Trim(), _lastGlobalQuery, StringComparison.Ordinal);
+
+    private async Task RefreshAfterIndexCooldownAsync()
+    {
+        try
+        {
+            await StartSearchAsync(bypassCache: true);
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"Index cooldown refresh: {ex.Message}");
+        }
+        finally
+        {
+            _retryingRateLimitedIndexes.Clear();
+            OnPropertyChanged(nameof(CommunityStatusText));
+        }
+    }
+
     private void StartAutomaticBrowseRetry(bool loadMore, int retryPage = 0)
     {
         _browseRetryInFlight = true;
@@ -1454,8 +1604,25 @@ public sealed class AvatarViewModel : ViewModelBase
         return rows.Count;
     }
 
-    private bool MatchesPrivacy(Avatar avatar)
-        => !PublicOnly || !avatar.IsPrivate;
+    private bool MatchesFilters(Avatar avatar)
+        => (!PublicOnly || !avatar.IsPrivate) && MatchesPlatform(avatar);
+
+    /// <summary>
+    /// True when the row is not excluded by the platform filter. An index that does not
+    /// report bundles is not evidence against the avatar, so a row with no platform data
+    /// is kept: dropping it would hide most of the indexes for a filter they cannot answer.
+    /// </summary>
+    internal bool MatchesPlatform(Avatar avatar)
+    {
+        if (_platformFilter.Equals(AnyPlatform, StringComparison.OrdinalIgnoreCase) ||
+            !avatar.HasPlatforms)
+        {
+            return true;
+        }
+
+        return avatar.PlatformLabels.Any(label =>
+            label.Equals(_platformFilter, StringComparison.OrdinalIgnoreCase));
+    }
 
     public string UnresolvedFavoritesText => _unresolvedFavoriteIds.Count == 1
         ? "1 favourite is not in your avatar library (public avatars you don't own)."
@@ -3317,7 +3484,7 @@ public sealed class AvatarViewModel : ViewModelBase
                         ReleaseStatus = "all"
                     });
 
-                    _vrchatRowsInResults += AddGlobalResults(result.Avatars.Where(MatchesPrivacy));
+                    _vrchatRowsInResults += AddGlobalResults(result.Avatars.Where(MatchesFilters));
 
                     _lastVrchatPageFull = result.Avatars.Count >= 50;
                     if (result.Avatars.Count == 0 && append)
@@ -3369,7 +3536,7 @@ public sealed class AvatarViewModel : ViewModelBase
                     }
 
                     OnPropertyChanged(nameof(CommunityStatusText));
-                    AddGlobalResults(byAuthor.Where(MatchesPrivacy));
+                    AddGlobalResults(byAuthor.Where(MatchesFilters));
                     return;
                 }
 
@@ -3400,7 +3567,7 @@ public sealed class AvatarViewModel : ViewModelBase
                         providers: SelectedProviderNames,
                         onPartial: (source, partial) =>
                         {
-                            var rows = partial.Where(MatchesPrivacy).ToList();
+                            var rows = partial.Where(MatchesFilters).ToList();
                             // One collection update per source keeps the UI
                             // responsive while several indexes stream in.
                             AddGlobalResults(
@@ -3414,7 +3581,7 @@ public sealed class AvatarViewModel : ViewModelBase
 
                 OnPropertyChanged(nameof(CommunityStatusText));
                 _communitySearchPageFull = community.Count >= 25;
-                AddGlobalResults(community.Where(MatchesPrivacy));
+                AddGlobalResults(community.Where(MatchesFilters));
             }
 
             // Both sides run together, and one refused provider must not cancel the
@@ -3540,7 +3707,15 @@ public sealed class AvatarViewModel : ViewModelBase
             if (!value)
             {
                 _browseBackoffTimer?.Stop();
+                _indexCooldownTimer?.Stop();
                 return;
+            }
+
+            EnsureIndexCooldownTicker();
+            if (!AnyIndexCoolingDown && _failedIndexes.Count > 0)
+            {
+                // The index window ran out while another tab was showing.
+                OnIndexCooldownTick();
             }
 
             if (_browseFailureStreak == 0)
@@ -3663,6 +3838,7 @@ public sealed class AvatarViewModel : ViewModelBase
                 }
 
                 OnPropertyChanged(nameof(CommunityStatusText));
+                EnsureIndexCooldownTicker();
             }
             if (publish)
             {
@@ -3743,6 +3919,7 @@ public sealed class AvatarViewModel : ViewModelBase
                 _failedIndexes.Add("AviSeek");
                 GlobalError = "Could not load more community avatars.";
                 OnPropertyChanged(nameof(CommunityStatusText));
+                EnsureIndexCooldownTicker();
                 return;
             }
 
@@ -3831,7 +4008,7 @@ public sealed class AvatarViewModel : ViewModelBase
                 .Take(_browsePageNewCounts[clamped - 1]);
         }
 
-        foreach (var entry in CountBySource(rows.Where(MatchesPrivacy)))
+        foreach (var entry in CountBySource(rows.Where(MatchesFilters)))
         {
             _indexCounts[entry.Key] = entry.Value;
         }
@@ -3841,7 +4018,7 @@ public sealed class AvatarViewModel : ViewModelBase
     {
         if (_browsePageNewCounts.Count == 0)
         {
-            return _communityCache.Count(MatchesPrivacy);
+            return _communityCache.Count(MatchesFilters);
         }
 
         var clamped = Math.Clamp(page, 1, _browsePageNewCounts.Count);
@@ -3849,7 +4026,7 @@ public sealed class AvatarViewModel : ViewModelBase
         return _communityCache
             .Skip(start)
             .Take(_browsePageNewCounts[clamped - 1])
-            .Count(MatchesPrivacy);
+            .Count(MatchesFilters);
     }
 
     private void PublishCommunityBrowse()
@@ -3866,7 +4043,7 @@ public sealed class AvatarViewModel : ViewModelBase
                 .Take(_browsePageNewCounts[page - 1]);
         }
 
-        var rows = visible.Where(MatchesPrivacy).ToList();
+        var rows = visible.Where(MatchesFilters).ToList();
         foreach (var avatar in rows)
         {
             ApplyState(avatar, _currentAvatarId);

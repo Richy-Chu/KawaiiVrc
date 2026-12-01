@@ -6,13 +6,13 @@ KawaiiVrc is a WPF app (`VrcCompanion/`, net8.0-windows10.0.19041.0) with its xu
     dotnet build VrcCompanion.Tests/VrcCompanion.Tests.csproj -c Release -v q --nologo
     dotnet test VrcCompanion.Tests/VrcCompanion.Tests.csproj -c Release --no-build --nologo
 
-A full run is 1388 tests and takes about 7 minutes. CI builds with SDK 8, while a
+A full run is 1403 tests and takes about 7 minutes. CI builds with SDK 8, while a
 newer SDK may be the local default: to check SDK 8 compatibility, write a `global.json` with
 `{"sdk":{"version":"8.0.427","rollForward":"latestPatch"}}`, build, then delete it.
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.211**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.216**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -128,6 +128,51 @@ file inline and never freed it.
 
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
+
+### What 1.0.216 changed
+
+- **The rate-limited line counts down and clears itself.** 1.0.215 said `rate-limited`, but the
+  number never moved and the words stayed after the window ended until the next search.
+  `AvatarViewModel.OnIndexCooldownTick` is a one-second `DispatcherTimer` started whenever
+  `_failedIndexes` holds an index whose `ProviderCooldownSecondsRemaining` is not null. It repaints
+  `CommunityStatusText` as `AvatarRecovery rate-limited (42s)`. When the last window ends it re-runs
+  the query on screen once (`StartSearchAsync(bypassCache: true)`), so the line and the rows refresh
+  by themselves. While that refresh runs the indexes read `rate-limited (retrying…)` instead of
+  flashing `failed`. The refresh only runs for the query on screen, while the tab is active, and at
+  most twice per query (`MaxIndexCooldownAutoRetries`), so a still-refusing index is not chased in a
+  loop. Browse keeps its own retry cadence; returning to the tab restarts the ticker, or refreshes
+  at once if the window ended while another tab was showing.
+- **The breaker reads the same clock as the ticker.** `VrcApiClient.ProviderNow` goes through
+  `TestHooks.UtcNow`, so `TheRateLimitedLineCountsDownWithTheWindow` advances time instead of
+  waiting a minute.
+- **A picture no index lists is not fanned out again.** `ResolveCommunityAvatarByImageAsync` used to
+  ask all ten indexes in parallel for every profile picture. It now asks them in ordered waves of
+  three (avtr.icu, avtrDB, AviSeek first), stopping at the first hit, with a 1.4 s deadline per
+  attempt. A completed miss is remembered for ten minutes (`FileIdMisses`), so refreshing a profile
+  list no longer re-runs ten lookups per private avatar. An index that answers `404/405/422/501` to
+  `?fileId=` is remembered as not supporting it (`ProviderSupportsFileIdLookup`) and is not asked
+  again this session; a hit marks it as supporting it. Both caches are cleared by
+  `SetCommunityHandler`, which is the test seam.
+- **Provider filter audit (2026-12-01, live).** Every index's compatibility route was asked the same
+  query with `platform=quest|pc|a|w`, `perf=good` and `sort=updated`, against identical baselines.
+  avtrDB, VRCDB, AviSeek, PAW, NSVR, avtr.zip, WorldBalancer and VRCNDb returned the same rows in
+  the same order for every variant: those routes honour only `search`, `n`/`limit`, `authorId` and
+  (where listed in 1.0.214) `fileId`. Do not add parameters to them: avtr.zip answered **429** to
+  `sort=updated`. The exception is avtr.icu `/search`, which honours
+  `platform=standalonewindows`/`android`/`ios` and its `o` bitmask (`o=1048576` Good+, `o=65536`
+  Newest; 36 %, 38 %, 11 % and 4 % overlap against an unfiltered baseline). The app sends no new
+  provider parameter as a result.
+- **A platform filter that works for every index.** `AvatarViewModel.SelectedPlatform`
+  (`Any`/`PC`/`Quest`/`iOS`, a ComboBox beside *Public only*) filters rows locally in
+  `MatchesPlatform` through `Avatar.PlatformLabels`. An index that reports no bundles is treated as
+  unknown and kept, so choosing *PC* narrows AviSeek and avtr.icu (both return `platforms`) and the
+  VRChat rows without hiding the seven indexes that return none. The choice is part of
+  `SearchCacheKey`, so filtered and unfiltered searches never share a cached page.
+- **Tests:** `StatusLine_SaysRetryingWhileTheCooldownRefreshRuns` (`FetchGuardTests`),
+  `TheRateLimitedLineCountsDownWithTheWindow` and
+  `ThePlatformFilterKeepsRowsThatDoNotReportPlatforms` (`AvatarViewModelBrowseTests`), plus the
+  updated `StatusLine_SaysRateLimitedWhenTheIndexIsSkippedForItsCooldown`, which now asserts the
+  seconds.
 
 ### What 1.0.215 changed
 
