@@ -6,13 +6,13 @@ KawaiiVrc is a WPF app (`VrcCompanion/`, net8.0-windows10.0.19041.0) with its xu
     dotnet build VrcCompanion.Tests/VrcCompanion.Tests.csproj -c Release -v q --nologo
     dotnet test VrcCompanion.Tests/VrcCompanion.Tests.csproj -c Release --no-build --nologo
 
-A full run is 1408 tests and takes about 7 minutes. CI builds with SDK 8, while a
+A full run is 1415 tests and takes about 7 minutes. CI builds with SDK 8, while a
 newer SDK may be the local default: to check SDK 8 compatibility, write a `global.json` with
 `{"sdk":{"version":"8.0.427","rollForward":"latestPatch"}}`, build, then delete it.
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.217**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.218**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -128,6 +128,34 @@ file inline and never freed it.
 
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
+
+### What 1.0.218 changed
+
+- **Leaving the Discord tab gives its memory back.** Discord's section view was pinned for the whole
+  session (`ShouldKeepSectionView` answered `discordOpen`), because evicting it disposes the WebView
+  and a reload drops a voice call - so the heaviest browser in the app never went away after its
+  first visit. It now follows Brave and Creator Resources: `ShowSection` evicts it when the reader
+  leaves, and `ShouldKeepSectionView` keeps it only while it is focused or busy.
+- **"Busy" includes a voice call, and the audio flag cannot stand in for it.** A quiet channel
+  produces no audio, which is exactly why 1.0.88 pinned the page. `DiscordBrowserViewModel.IsInVoiceCall`
+  reads the same DOM `VoiceStateScript` the chatbox already uses; it is refreshed every 5 s while the
+  page is alive and once when focus mode ends. `EmbeddedBrowser.HasBackgroundActivity` includes it,
+  so `ReleaseForMemory` declines to dispose under a call just as it declines under a download.
+- **Leaving asks the page before it drops it.** `EvictDiscordOnceItsCallStateIsKnown` reads the voice
+  state once and only then removes the view, because the timer's answer can be up to 5 s old and the
+  reader may have joined a call a moment before switching tabs. `_discordEvictionPending` keeps the
+  cache limit out of that window (`DiscordEvictionIsPending`), since its decision would use the warm
+  flag; `RefreshVoiceStateAsync` joins a read already in flight instead of skipping it, so the
+  caller always gets an answer.
+- **Everything that ends the call clears the flag.** Leaving for the login page, and `DisposeBrowser`
+  (which nulls `Automation`), both reset it, so a stale `true` cannot keep a dead page alive.
+- **Do not drop the call guard to free the page sooner.** A silent call is the normal case, and the
+  visible result is a dropped call a second after leaving the tab.
+- **Tests:** `OnlyABrowserSectionIsPinnedInTheSectionCache` covers Discord's three cases and
+  `LeavingTheDiscordSectionDropsItsWebView` reads the eviction call out of `MainWindow.xaml.cs`;
+  `BrowserMemoryIsReleasedOnlyWhenAudioDownloadsAndCallsAreIdle` pins the release guard, and
+  `AVoiceChannelIsRememberedSoThePageIsNotDroppedUnderTheCall`, `SigningOutClearsTheVoiceCallFlag`
+  and `ReleasingThePageClearsTheVoiceCallFlag` pin the flag.
 
 ### What 1.0.217 changed
 

@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Text.Json;
 using System.Threading.Tasks;
+using System.Windows.Threading;
 using VrcCompanion.Services;
 
 namespace VrcCompanion.ViewModels;
@@ -92,6 +93,14 @@ public sealed class DiscordBrowserViewModel : ViewModelBase, IEmbeddedBrowserHos
     private bool _isWorking;
     private IEmbeddedBrowserAutomation? _automation;
 
+    // A voice call is not always audible, so the page cannot be dropped on the same
+    // "is it playing audio" test the other browsers use. This is read from the page
+    // itself and kept warm while the browser is alive, so the section host can ask
+    // before it disposes the WebView.
+    private readonly DispatcherTimer _voiceStateTimer;
+    private Task? _voiceStateRefresh;
+    private bool _isInVoiceCall;
+
     public DiscordBrowserViewModel()
     {
         SearchCommand = new AsyncRelayCommand(SearchAsync, CanSearch);
@@ -99,6 +108,14 @@ public sealed class DiscordBrowserViewModel : ViewModelBase, IEmbeddedBrowserHos
         AddFriendCommand = new AsyncRelayCommand(AddFriendAsync, CanUseDiscord);
         SettingsCommand = new AsyncRelayCommand(OpenSettingsAsync, CanUseDiscord);
         OpenDownloadFolderCommand = new RelayCommand(OpenDownloadFolder);
+
+        // The page can join or leave a channel while the tab is not on screen, so the
+        // call flag is refreshed on its own cadence rather than only when asked.
+        _voiceStateTimer = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromSeconds(5)
+        };
+        _voiceStateTimer.Tick += (_, _) => _ = RefreshVoiceStateAsync();
     }
 
     public event Action<string>? BrowserNavigationRequested;
@@ -124,7 +141,25 @@ public sealed class DiscordBrowserViewModel : ViewModelBase, IEmbeddedBrowserHos
     public bool IsFocusMode
     {
         get => _isFocusMode;
-        set => SetProperty(ref _isFocusMode, value);
+        set
+        {
+            if (SetProperty(ref _isFocusMode, value) && !value)
+            {
+                // Leaving focus mode is when the page becomes droppable, so learn
+                // whether a call is running before the section host decides.
+                _ = RefreshVoiceStateAsync();
+            }
+        }
+    }
+
+    /// <summary>
+    /// True while this page is connected to a Discord voice channel. The section
+    /// host keeps the page alive for it: disposing the WebView drops the call.
+    /// </summary>
+    public bool IsInVoiceCall
+    {
+        get => _isInVoiceCall;
+        private set => SetProperty(ref _isInVoiceCall, value);
     }
 
     public string BrowserUrl
@@ -177,6 +212,11 @@ public sealed class DiscordBrowserViewModel : ViewModelBase, IEmbeddedBrowserHos
         {
             if (SetProperty(ref _isLoginPage, value))
             {
+                if (value)
+                {
+                    IsInVoiceCall = false;
+                }
+
                 RaiseCommandStates();
             }
         }
@@ -195,6 +235,16 @@ public sealed class DiscordBrowserViewModel : ViewModelBase, IEmbeddedBrowserHos
             }
 
             _automation = value;
+            if (_automation is null)
+            {
+                _voiceStateTimer.Stop();
+                IsInVoiceCall = false;
+            }
+            else
+            {
+                _voiceStateTimer.Start();
+            }
+
             OnPropertyChanged(nameof(Automation));
             RaiseCommandStates();
         }
@@ -255,11 +305,43 @@ public sealed class DiscordBrowserViewModel : ViewModelBase, IEmbeddedBrowserHos
         try
         {
             var result = await automation.ExecuteScriptAsync(VoiceStateScript);
-            return DiscordVoiceSnapshot.TryParse(result);
+            var snapshot = DiscordVoiceSnapshot.TryParse(result);
+            IsInVoiceCall = snapshot is not null &&
+                            (!string.IsNullOrWhiteSpace(snapshot.ChannelName) || snapshot.MemberCount > 0);
+            return snapshot;
         }
         catch
         {
             return null;
+        }
+    }
+
+    /// <summary>
+    /// Refreshes <see cref="IsInVoiceCall"/> from the page. Skipped while another
+    /// read is in flight, and a no-op once the browser has released the page.
+    /// </summary>
+    internal Task RefreshVoiceStateAsync()
+    {
+        if (Automation is null || !IsBrowserOpen)
+        {
+            return Task.CompletedTask;
+        }
+
+        // A caller that needs the answer - the section host, before it drops the page -
+        // must not be handed a skipped read, so it joins the one already in flight
+        // instead of starting nothing.
+        return _voiceStateRefresh ??= RefreshVoiceStateCoreAsync();
+    }
+
+    private async Task RefreshVoiceStateCoreAsync()
+    {
+        try
+        {
+            await ReadVoiceStateAsync();
+        }
+        finally
+        {
+            _voiceStateRefresh = null;
         }
     }
 

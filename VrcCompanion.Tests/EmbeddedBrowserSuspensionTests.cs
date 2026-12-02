@@ -25,19 +25,24 @@ public class EmbeddedBrowserSuspensionTests
     }
 
     [Theory]
-    [InlineData(false, false, true)]
-    [InlineData(true, false, false)]
-    [InlineData(false, true, false)]
-    public void BrowserMemoryIsReleasedOnlyWhenAudioAndDownloadsAreIdle(
+    [InlineData(false, false, false, true)]
+    [InlineData(true, false, false, false)]
+    [InlineData(false, true, false, false)]
+    // A quiet voice channel produces no audio, so the call flag has to hold the page
+    // on its own: disposing the WebView would drop the call.
+    [InlineData(false, false, true, false)]
+    public void BrowserMemoryIsReleasedOnlyWhenAudioDownloadsAndCallsAreIdle(
         bool hasActiveDownloads,
         bool isDocumentPlayingAudio,
+        bool inVoiceCall,
         bool expected)
     {
         Assert.Equal(
             expected,
             EmbeddedBrowser.ShouldReleaseForMemory(
                 hasActiveDownloads,
-                isDocumentPlayingAudio));
+                isDocumentPlayingAudio,
+                inVoiceCall));
     }
 
     [Theory]

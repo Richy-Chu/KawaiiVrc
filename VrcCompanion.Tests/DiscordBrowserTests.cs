@@ -122,6 +122,51 @@ public class DiscordBrowserTests
         Assert.Equal("Discord | Login", viewModel.BrowserTitle);
     }
 
+    [Fact]
+    public async Task AVoiceChannelIsRememberedSoThePageIsNotDroppedUnderTheCall()
+    {
+        var (viewModel, automation) = Ready();
+        Assert.False(viewModel.IsInVoiceCall);
+
+        automation.ScriptResult = "{\"channel\":\"General\",\"count\":2,\"speaking\":[]}";
+        await viewModel.ReadVoiceStateAsync();
+        Assert.True(viewModel.IsInVoiceCall);
+
+        // The page says "not in a call"; the flag has to clear so the section host
+        // can free the WebView again.
+        automation.ScriptResult = "null";
+        await viewModel.ReadVoiceStateAsync();
+        Assert.False(viewModel.IsInVoiceCall);
+    }
+
+    [Fact]
+    public async Task SigningOutClearsTheVoiceCallFlag()
+    {
+        var (viewModel, automation) = Ready();
+        automation.ScriptResult = "{\"channel\":\"General\",\"count\":2,\"speaking\":[]}";
+        await viewModel.ReadVoiceStateAsync();
+        Assert.True(viewModel.IsInVoiceCall);
+
+        viewModel.SetBrowserLocation(DiscordBrowserViewModel.LoginUrl, "Discord | Login");
+
+        Assert.True(viewModel.IsLoginPage);
+        Assert.False(viewModel.IsInVoiceCall);
+    }
+
+    [Fact]
+    public async Task ReleasingThePageClearsTheVoiceCallFlag()
+    {
+        var (viewModel, automation) = Ready();
+        automation.ScriptResult = "{\"channel\":\"General\",\"count\":1,\"speaking\":[]}";
+        await viewModel.ReadVoiceStateAsync();
+        Assert.True(viewModel.IsInVoiceCall);
+
+        // This is what EmbeddedBrowser.DisposeBrowser does when it drops the page.
+        viewModel.Automation = null;
+
+        Assert.False(viewModel.IsInVoiceCall);
+    }
+
     private static (DiscordBrowserViewModel ViewModel, FakeAutomation Automation) Ready()
     {
         var viewModel = new DiscordBrowserViewModel();

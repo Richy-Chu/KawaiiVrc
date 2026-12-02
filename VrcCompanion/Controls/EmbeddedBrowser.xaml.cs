@@ -382,20 +382,26 @@ public partial class EmbeddedBrowser : UserControl, IEmbeddedBrowserAutomation
     /// </summary>
     public void ReleaseForMemory()
     {
-        // Keep a page alive while it is producing audio or downloading. This is
-        // the same protection Discord gets for an active voice call.
-        if (ShouldReleaseForMemory(HasActiveDownloads, IsDocumentPlayingAudio))
+        // Keep a page alive while it is producing audio, downloading, or sitting in a
+        // Discord voice call - a channel can be quiet, so "playing audio" alone would
+        // dispose the page and drop the call.
+        if (ShouldReleaseForMemory(HasActiveDownloads, IsDocumentPlayingAudio, IsInVoiceCall))
         {
             DisposeBrowser();
         }
     }
 
-    internal bool HasBackgroundActivity => HasActiveDownloads || IsDocumentPlayingAudio;
+    internal bool HasBackgroundActivity =>
+        HasActiveDownloads || IsDocumentPlayingAudio || IsInVoiceCall;
+
+    private bool IsInVoiceCall =>
+        _viewModel is DiscordBrowserViewModel discord && discord.IsInVoiceCall;
 
     internal static bool ShouldReleaseForMemory(
         bool hasActiveDownloads,
-        bool isDocumentPlayingAudio)
-        => !hasActiveDownloads && !isDocumentPlayingAudio;
+        bool isDocumentPlayingAudio,
+        bool inVoiceCall = false)
+        => !hasActiveDownloads && !isDocumentPlayingAudio && !inVoiceCall;
 
     private void OnWindowClosed(object? sender, EventArgs e)
     {

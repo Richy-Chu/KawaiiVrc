@@ -56,6 +56,7 @@ public partial class MainWindow : Window
     private string _shownSectionKey = string.Empty;
     private readonly Dictionary<string, CancellationTokenSource> _pendingReleases = new(StringComparer.Ordinal);
     private bool _settleScheduled;
+    private bool _discordEvictionPending;
     private int _settleCount;
     private readonly List<string> _sectionOrder = new();
     private readonly HashSet<string> _themeBrushKeys = new();
@@ -928,8 +929,10 @@ public partial class MainWindow : Window
         _sectionOrder.Add(key);
         LifecycleLog.Write($"section: {key} live={_sectionViews.Count}");
 
-        // Brave and Creator Resources normally have no background work, so drop
-        // their WebView when leaving. Keep them when audio or a download is active.
+        // Brave, Creator Resources and Discord normally have no background work, so
+        // drop their WebView when leaving. Each is kept while it is focused or busy;
+        // for Discord "busy" includes an open voice call, because disposing the page
+        // would drop it.
         if (key != "brave")
         {
             EvictSectionView("brave");
@@ -938,11 +941,16 @@ public partial class MainWindow : Window
         {
             EvictSectionView("resources");
         }
+        if (key != "discord")
+        {
+            EvictDiscordOnceItsCallStateIsKnown();
+        }
 
         while (_sectionOrder.Count > MaxCachedSectionViews)
         {
             var oldest = _sectionOrder.FirstOrDefault(candidate =>
                 !string.Equals(candidate, key, StringComparison.Ordinal) &&
+                !DiscordEvictionIsPending(candidate) &&
                 !ShouldKeepSectionView(candidate));
             if (oldest is null)
             {
@@ -1076,6 +1084,45 @@ public partial class MainWindow : Window
         }
 
         _pendingReleases.Clear();
+    }
+
+    // True only while Discord's page has been asked whether a call is running and has not
+    // answered. The cache limit must not step in during that window: its decision would
+    // use whatever call flag happened to be warm, and disposal drops a live call.
+    private bool DiscordEvictionIsPending(string key)
+        => _discordEvictionPending && string.Equals(key, "discord", StringComparison.Ordinal);
+
+    /// <summary>
+    /// Dropping Discord's page disposes its WebView, which ends a voice call. The call
+    /// flag used here is refreshed on a timer, so a reader who leaves within that window
+    /// would lose the call; the page is asked once, the view is only removed after the
+    /// answer, and <see cref="EvictSectionView"/> still refuses to drop a section that is
+    /// focused, busy or selected again in the meantime.
+    /// </summary>
+    private void EvictDiscordOnceItsCallStateIsKnown()
+    {
+        var discord = _viewModel.DiscordBrowserViewModel;
+        if (!_sectionViews.ContainsKey("discord") || discord.IsInVoiceCall)
+        {
+            EvictSectionView("discord");
+            return;
+        }
+
+        _discordEvictionPending = true;
+        _ = Dispatcher.InvokeAsync(async () =>
+        {
+            try
+            {
+                await discord.RefreshVoiceStateAsync();
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine(ex);
+            }
+
+            _discordEvictionPending = false;
+            EvictSectionView("discord");
+        }, DispatcherPriority.Background);
     }
 
     private void EvictSectionView(string key)
@@ -1253,32 +1300,28 @@ public partial class MainWindow : Window
         {
             "brave" => (_viewModel.BraveBrowserViewModel.IsFocusMode, SectionHasBrowserActivity(key)),
             "resources" => (_viewModel.CreatorResourcesViewModel.IsFocusMode, SectionHasBrowserActivity(key)),
+            "discord" => (_viewModel.DiscordBrowserViewModel.IsFocusMode, SectionHasBrowserActivity(key)),
             _ => (false, false)
         };
 
-        return ShouldKeepSectionView(
-            key,
-            _viewModel.DiscordBrowserViewModel.IsBrowserOpen,
-            browserFocused,
-            browserActive);
+        return ShouldKeepSectionView(key, browserFocused, browserActive);
     }
 
     /// <summary>
-    /// A focused or playing browser is an active workspace; its view owns the layout and the
+    /// A focused or busy browser is an active workspace; its view owns the layout and the
     /// WebView state, and keeping it is what stops a section switch from restarting the page.
-    /// Discord is kept whenever its page is open: evicting the view disposes the WebView, and
-    /// a reload drops a voice call. A call is not always audible, so "playing audio" cannot
-    /// stand in for it, and the page has to stay instead.
+    /// Every browser section is dropped once it is neither focused nor busy, because that is
+    /// where its memory goes. Discord used to be pinned for the whole session; it now follows
+    /// the same rule. "Busy" is a download, playing audio, or - for Discord - an open voice
+    /// call, which is not always audible and would be dropped by disposing the page.
     /// </summary>
     internal static bool ShouldKeepSectionView(
         string key,
-        bool discordOpen,
         bool browserFocused,
         bool browserActive)
         => key switch
         {
-            "discord" => discordOpen,
-            "brave" or "resources" => browserFocused || browserActive,
+            "brave" or "resources" or "discord" => browserFocused || browserActive,
             _ => false
         };
 
@@ -1466,6 +1509,7 @@ public partial class MainWindow : Window
         {
             var oldest = _sectionOrder.FirstOrDefault(candidate =>
                 !string.Equals(candidate, _shownSectionKey, StringComparison.Ordinal) &&
+                !DiscordEvictionIsPending(candidate) &&
                 !ShouldKeepSectionView(candidate));
             if (oldest is null)
             {
