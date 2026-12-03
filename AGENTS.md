@@ -12,7 +12,7 @@ newer SDK may be the local default: to check SDK 8 compatibility, write a `globa
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.223**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.224**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -129,6 +129,22 @@ file inline and never freed it.
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
 
+### What 1.0.224 changed
+
+- **The cache decrypt streams, and runs on the pool.** `CacheBundleDecryptor.TryDecryptTo` opens a
+  cache bundle as it writes it: the header and the block table are read from the source `FileStream`,
+  then each block's envelopes are decrypted one at a time into a pooled 64 KiB buffer and written
+  straight to the destination, where 1.0.222 read the whole file, built the whole plaintext region,
+  rebuilt the whole bundle and then copied it into a scratch file. A refused key leaves nothing: the
+  bundle is written as `<target>.tmp` and only moved into place when it is complete.
+  `CacheViewerViewModel.DecryptAsync` runs the decrypt and the naming `Inspect` on the pool, so the
+  window keeps taking input while a several-hundred-megabyte bundle opens. Measured on the
+  673,539,668 B world (`13DA57922B9A413B\71e00e6b…\__data`, 673,203,700 B out): 7.25 s, worst
+  dispatcher call 12 ms over 472 samples, 247 MB peak private memory. Before the change the same
+  decrypt ran on the dispatcher and held the file, the plaintext and the rebuilt bundle at once.
+- **Tests:** `CacheBundleDecryptorTests` pins a streamed decrypt against the in-memory one on a
+  bundle whose block spans three envelopes, and that a refused streamed decrypt leaves no file.
+
 ### What 1.0.223 changed
 
 - **The Cache view page scrolls as a whole.** In a window shorter than the title, the "why a scan
@@ -154,9 +170,12 @@ file inline and never freed it.
   log's `Joining` lines (`wrld_a55a1069…` and `wrld_0f2ec2c6…`). An avatar's key is handed to
   VRChat's client per file version, and 92 avatar ids from the log tested against 89 encrypted
   cache files authenticated none of them; VRC1337/VRChatStudio's README says the same (a VRCA needs
-  its `encryptionKey`), as does the 2026 static analysis of the Unity 6 client. **Do not let an
-  avatar id look like a key source:** the page accepts the key itself for an avatar and says why it
-  cannot take the id.
+  its `encryptionKey`), as does the 2026 static analysis of the Unity 6 client. **Do not derive a
+  key from an avatar id** - that authenticated none of the real files. The id is a lookup, not a
+  source: `CacheBundleKeys` asks `analysis/{fileId}/{version}` through the account's own session
+  for the `encryptionKey` VRChat's client is handed, then tries it against the file, so the page
+  takes an avatar id as well as a pasted key. A refusal (403/404, or 202 while the analysis runs)
+  means no key was issued, and the page says so.
 - **The block ceiling was too low for a real world.** `MaxBlocks` was 4,096 and that world's table
   holds 5,417, which read as "the block table is not readable". It is 65,536 in the decryptor and in
   `AvatarBundleReader`, which reads the same table after a decrypt.

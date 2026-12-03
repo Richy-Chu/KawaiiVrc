@@ -4429,6 +4429,69 @@ public sealed class VrcApiClient : IDisposable
     }
 
     /// <summary>
+    /// <summary>
+    /// The AES key VRChat's own client is handed for one file version, from that version's
+    /// analysis record. A bundle's key is not in the file and cannot be derived from an avatar
+    /// id: VRChat issues it per file version to a signed-in client, which is the request this
+    /// makes through the account's own session. Null when the account may not read that record,
+    /// or VRChat has not finished analysing the file.
+    /// </summary>
+    public async Task<byte[]?> GetFileEncryptionKeyAsync(
+        string fileId,
+        int version,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(fileId) || version < 1)
+        {
+            return null;
+        }
+
+        try
+        {
+            var body = await SendApiAsync(
+                HttpMethod.Get,
+                $"analysis/{Uri.EscapeDataString(fileId)}/{version}",
+                null,
+                cancellationToken).ConfigureAwait(false);
+            return ParseEncryptionKey(body);
+        }
+        catch (VrcApiException ex) when (ex.StatusCode is 202 or 403 or 404)
+        {
+            // 202: the analysis is not ready. 403/404: VRChat will not describe this file to this
+            // account, so there is no key to read and the caller says so instead of failing.
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The key out of a file version's analysis record. Kept apart from the request so the wire
+    /// shape is checked without a server: the field is base64 and decodes to the bundle's key.
+    /// </summary>
+    internal static byte[]? ParseEncryptionKey(string? body)
+    {
+        if (string.IsNullOrWhiteSpace(body))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            if (document.RootElement.ValueKind != JsonValueKind.Object ||
+                !document.RootElement.TryGetProperty("encryptionKey", out var value) ||
+                value.ValueKind != JsonValueKind.String)
+            {
+                return null;
+            }
+
+            return CacheBundleDecryptor.TryParseKey(value.GetString(), out var key) ? key : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
     /// Restores an avatar's picture the way VRCX does it: upload the PNG as an
     /// avatar image file, then point the avatar record at the returned URL. This is
     /// the only part of an avatar the web API can put back without Unity - the 3D

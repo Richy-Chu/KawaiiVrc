@@ -414,7 +414,7 @@
                              Background="{StaticResource InputBrush}"
                              Foreground="{StaticResource TextBrush}"
                              BorderBrush="{StaticResource BorderBrush}"
-                             ToolTip="A world id from VRChat's output_log (its key follows), or an avatar's key in hex or base64" />
+                             ToolTip="A world id (its key follows), the id of one of your own avatars (this app asks VRChat for that file's key with your own session), or the key itself in hex or base64" />
                     <TextBlock Text="{Binding DecryptStatus}"
                                Style="{StaticResource MutedText}"
                                FontSize="10"

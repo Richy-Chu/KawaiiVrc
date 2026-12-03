@@ -54,5 +54,5 @@ public sealed class CacheLockedItem
 
     /// <summary>The one thing to say about a file like this, in one line.</summary>
     public string NoteText =>
-        "Encrypted: paste its world id, or the key VRChat's client holds, above.";
+        "Encrypted: paste its world id, its avatar id, or the key itself above.";
 }

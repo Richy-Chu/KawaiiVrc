@@ -2,6 +2,7 @@ using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Tasks;
 using VrcCompanion.Models;
@@ -473,13 +474,138 @@ public sealed class CacheViewerTests : IDisposable
         Assert.Equal("Neko", page.Page.Items[0].Title);
     }
 
+    [Fact]
+    public async Task AnEncryptedAvatarOpensWithTheKeyVrchatIssuesForItsFiles()
+    {
+        var key = SHA256.HashData(Encoding.UTF8.GetBytes("issued for this file"));
+        WriteBundle(
+            Path.Combine(_directory, "Cache-WindowsPlayer", "gcm-avatar", "0", "__data"),
+            AvatarId, platform: 19, encrypted: true, key: key);
+
+        await CacheViewExporter.RunAsync(null, null);
+
+        static Task<Avatar?> Lookup(string id) => Task.FromResult<Avatar?>(new Avatar
+        {
+            Id = id,
+            Name = "Neko",
+            AuthorName = "Kawaii",
+            ImageUrl = "https://api.vrchat.cloud/api/1/file/file_x/1/file"
+        });
+
+        var asked = default(string);
+        var page = new CacheViewerViewModel
+        {
+            AvatarLookup = Lookup,
+            BundleKeyLookup = (id, _) =>
+            {
+                asked = id;
+                return Task.FromResult<IReadOnlyList<BundleKeyCandidate>>(
+                    new[] { new BundleKeyCandidate("PC", "file_x", 1, key) });
+            }
+        };
+
+        await page.EnsureLoadedAsync();
+        var locked = Assert.Single(page.Locked);
+
+        // An avatar id is all that is pasted: VRChat issues that file's key for the signed-in
+        // account, so no key has to be dug out of anywhere.
+        page.DecryptKey = AvatarId;
+        await page.DecryptAsync(locked);
+
+        Assert.Equal(AvatarId, asked);
+        Assert.Contains("Wrote", page.DecryptStatus, StringComparison.Ordinal);
+        Assert.Empty(Directory.GetFiles(CacheViewStore.AvatarFolder, "*.tmp"));
+        Assert.True(File.Exists(Path.Combine(CacheViewStore.AvatarFolder, "Neko (PC) - Kawaii.vrca")));
+
+        // The record and the card carry the opened avatar's own picture.
+        var entry = Assert.Single(CacheViewStore.Load());
+        Assert.Equal(AvatarId, entry.Id);
+        Assert.Equal("avatar", entry.Kind);
+        Assert.Contains("file_x", entry.ImageUrl, StringComparison.Ordinal);
+
+        var card = Assert.Single(page.Page.Items);
+        Assert.True(card.HasPicture);
+        Assert.EndsWith("/api/1/image/file_x/1/512", card.ImageUrl, StringComparison.Ordinal);
+        Assert.True(AvatarBundleReader.Inspect(card.FilePath)!.IsAvatar);
+    }
+
+    [Fact]
+    public async Task AnAvatarWithNoIssuedKeySaysWhyTheFileStaysShut()
+    {
+        var key = SHA256.HashData(Encoding.UTF8.GetBytes("kept by the server"));
+        WriteBundle(
+            Path.Combine(_directory, "Cache-WindowsPlayer", "no-key", "0", "__data"),
+            AvatarId, platform: 19, encrypted: true, key: key);
+
+        await CacheViewExporter.RunAsync(null, null);
+
+        var page = new CacheViewerViewModel
+        {
+            BundleKeyLookup = (_, _) =>
+                Task.FromResult<IReadOnlyList<BundleKeyCandidate>>(Array.Empty<BundleKeyCandidate>())
+        };
+
+        await page.EnsureLoadedAsync();
+        page.DecryptKey = AvatarId;
+        await page.DecryptAsync(Assert.Single(page.Locked));
+
+        Assert.Contains("did not issue a key", page.DecryptStatus, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(Directory.GetFiles(CacheViewStore.AvatarFolder));
+    }
+
+    [Fact]
+    public void AnEncryptionKeyIsReadFromTheFileVersionsAnalysisRecord()
+    {
+        var key = SHA256.HashData(Encoding.UTF8.GetBytes("analysis"));
+        var body = $"{{\"encryptionKey\":\"{Convert.ToBase64String(key)}\"}}";
+
+        Assert.Equal(key, VrcApiClient.ParseEncryptionKey(body));
+        Assert.Null(VrcApiClient.ParseEncryptionKey("{\"encryptionKey\":\"\"}"));
+        Assert.Null(VrcApiClient.ParseEncryptionKey("{\"success\":true}"));
+        Assert.Null(VrcApiClient.ParseEncryptionKey("not json"));
+        Assert.Null(VrcApiClient.ParseEncryptionKey(null));
+    }
+
+    [Fact]
+    public void AnAvatarRecordNamesTheFileEachPlatformsKeyIsIssuedFor()
+    {
+        var avatar = new Avatar
+        {
+            Id = AvatarId,
+            UnityPackages =
+            {
+                new AvatarUnityPackage
+                {
+                    Platform = "standalonewindows",
+                    AssetUrl = "https://api.vrchat.cloud/api/1/file/file_pc/3/file"
+                },
+                new AvatarUnityPackage
+                {
+                    Platform = "android",
+                    AssetUrl = "https://api.vrchat.cloud/api/1/file/file_quest/1/file"
+                },
+                new AvatarUnityPackage
+                {
+                    Platform = "android",
+                    Variant = "impostor",
+                    AssetUrl = "https://api.vrchat.cloud/api/1/file/file_impostor/1/file"
+                }
+            }
+        };
+
+        var refs = CacheBundleKeys.PackageFileRefs(avatar);
+        Assert.Equal(2, refs.Count);
+        Assert.Equal(("PC", "file_pc", 3), refs[0]);
+        Assert.Equal(("Quest", "file_quest", 1), refs[1]);
+    }
+
     /// <summary>
     /// One minimal UnityFS archive: a plaintext block holding a SerializedFile header, its
     /// target platform, and the prefab path VRChat stores an avatar's own prefab at. The
     /// encrypted variant sets the GCM flag and its blocks are never asked for.
     /// </summary>
     private static void WriteBundle(string path, string avatarId, int platform, bool encrypted,
-        bool tableAtEnd = false, bool impostor = false)
+        bool tableAtEnd = false, bool impostor = false, byte[]? key = null)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
 
@@ -503,12 +629,13 @@ public sealed class CacheViewerTests : IDisposable
             body.Write(Encoding.ASCII.GetBytes("ImpostorAvatar"));
         }
 
-        var data = body.ToArray();
+        var plain = body.ToArray();
+        var data = key is null ? plain : Encrypt(plain, key);
         var table = new MemoryStream();
         table.Write(new byte[16]);                                       // data hash
         WriteBigEndian(table, 1);                                        // one block
-        WriteBigEndian(table, data.Length);                              // uncompressed
-        WriteBigEndian(table, data.Length);                              // compressed
+        WriteBigEndian(table, plain.Length);                             // uncompressed
+        WriteBigEndian(table, data.Length);                              // stored, framing included
         table.Write(new byte[] { 0, 0 });                                // codec none
         WriteBigEndian(table, 0);                                        // no directory nodes
         var tableBytes = table.ToArray();
@@ -521,7 +648,7 @@ public sealed class CacheViewerTests : IDisposable
         WriteBigEndian(file, 0, 8);                                      // total size, not read back
         WriteBigEndian(file, tableBytes.Length);
         WriteBigEndian(file, tableBytes.Length);
-        WriteBigEndian(file, (encrypted ? 0x400 : 0) | (tableAtEnd ? 0x80 : 0));
+        WriteBigEndian(file, (encrypted || key is not null ? 0x400 : 0) | (tableAtEnd ? 0x80 : 0));
         PadTo(file, 16);
         if (tableAtEnd)
         {
@@ -538,6 +665,35 @@ public sealed class CacheViewerTests : IDisposable
         }
 
         File.WriteAllBytes(path, file.ToArray());
+    }
+
+    /// <summary>
+    /// The data region the way VRChat's client writes it: one [12B nonce][4B LE length]
+    /// [ciphertext][16B tag] envelope per 64 KiB of a block, so the stored size counts 32 bytes
+    /// of framing per envelope.
+    /// </summary>
+    private static byte[] Encrypt(byte[] plain, byte[] key)
+    {
+        using var aes = new AesGcm(key, 16);
+        var output = new MemoryStream();
+        var size = new byte[4];
+        for (var offset = 0; offset < plain.Length; offset += CacheBundleDecryptor.MaxEnvelopePlaintext)
+        {
+            var length = Math.Min(CacheBundleDecryptor.MaxEnvelopePlaintext, plain.Length - offset);
+            var chunk = plain.AsSpan(offset, length);
+            var nonce = RandomNumberGenerator.GetBytes(12);
+            var ciphertext = new byte[length];
+            var tag = new byte[16];
+            aes.Encrypt(nonce, chunk, ciphertext, tag);
+
+            output.Write(nonce);
+            BinaryPrimitives.WriteInt32LittleEndian(size, length);
+            output.Write(size);
+            output.Write(ciphertext);
+            output.Write(tag);
+        }
+
+        return output.ToArray();
     }
 
     private static void WriteBigEndian(Stream stream, int value, int width = 4)

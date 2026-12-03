@@ -461,7 +461,12 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
         CacheViewerViewModel = new CacheViewerViewModel
         {
             AvatarLookup = id => _api.GetAvatarAsync(id),
-            WorldLookup = id => _api.GetWorldAsync(id)
+            WorldLookup = id => _api.GetWorldAsync(id),
+            // An avatar bundle's key is issued per file version by VRChat, so the viewer asks
+            // through the account's own session; a world id derives its key offline.
+            BundleKeyLookup = (id, isWorld) => isWorld
+                ? Task.FromResult<IReadOnlyList<BundleKeyCandidate>>(Array.Empty<BundleKeyCandidate>())
+                : CacheBundleKeys.ForAvatarAsync(_api, id)
         };
         BraveBrowserViewModel = new BraveBrowserViewModel();
         DiscordBrowserViewModel = new DiscordBrowserViewModel();

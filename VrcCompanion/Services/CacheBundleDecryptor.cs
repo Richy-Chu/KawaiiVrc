@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.IO;
 using System.Security.Cryptography;
@@ -15,7 +16,9 @@ namespace VrcCompanion.Services;
 /// several of them, and its stored compressed size counts the 32 bytes of framing per envelope.
 ///
 /// Decrypting strips the framing, clears the flag, and rewrites the table with the sizes the plain
-/// blocks now have, which is the bundle VRChat's client and this app's reader expect.
+/// blocks now have, which is the bundle VRChat's client and this app's reader expect. It streams the
+/// data region through one 64 KiB pair of buffers, so a several-hundred-megabyte cache file costs its
+/// payload, not two more whole copies.
 ///
 /// The key is not in the file. A world's follows from its id (<see cref="WorldKey"/>); an avatar's
 /// is handed to VRChat's client per file version and cannot be derived from the id or the file, so
@@ -48,6 +51,7 @@ public static class CacheBundleDecryptor
     private const int TablePrefixBytes = 20;
     private const int MinKeyBytes = 16;
     private const int MaxKeyBytes = 32;
+    private const int MaxTableBytes = 8 * 1024 * 1024;
 
     private static ReadOnlySpan<byte> Signature => "UnityFS\0"u8;
 
@@ -108,60 +112,151 @@ public static class CacheBundleDecryptor
     }
 
     /// <summary>
-    /// Decrypts one cache file into a bundle a restore can read. False with a reason when the file
-    /// is not encrypted, its table cannot be read, or the key does not authenticate it.
+    /// Decrypts one cache file into a bundle in memory. False with a reason when the file is not
+    /// encrypted, its table cannot be read, or the key does not authenticate it.
     /// </summary>
     public static bool TryDecrypt(string? sourcePath, byte[] key, out byte[] bundle, out string message)
     {
         bundle = Array.Empty<byte>();
-        if (string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath))
+
+        using var source = OpenSource(sourcePath, out var fileLength, out message);
+        if (source is null || !ValidateKey(key, out message))
         {
-            message = "No cache file was chosen.";
             return false;
         }
 
+        using var destination = new MemoryStream();
+        if (!Decrypt(source, fileLength, destination, key, out message))
+        {
+            return false;
+        }
+
+        bundle = destination.ToArray();
+        return true;
+    }
+
+    /// <summary>
+    /// Decrypts one cache file into a bundle at <paramref name="destinationPath"/>, streaming the
+    /// data region so the file is never held in memory whole. The bundle appears only when it is
+    /// complete: a refused key leaves nothing behind.
+    /// </summary>
+    public static bool TryDecryptTo(
+        string? sourcePath, string? destinationPath, byte[] key, out string message)
+    {
+        if (string.IsNullOrWhiteSpace(destinationPath))
+        {
+            message = "No destination was given for the opened bundle.";
+            return false;
+        }
+
+        using var source = OpenSource(sourcePath, out var fileLength, out message);
+        if (source is null || !ValidateKey(key, out message))
+        {
+            return false;
+        }
+
+        var staging = destinationPath + ".tmp";
+        try
+        {
+            using (var destination = new FileStream(
+                       staging, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16,
+                       FileOptions.SequentialScan))
+            {
+                if (!Decrypt(source, fileLength, destination, key, out message))
+                {
+                    return false;
+                }
+            }
+
+            File.Move(staging, destinationPath, overwrite: true);
+            message = string.Empty;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            message = $"The decrypted bundle could not be written: {ex.Message}";
+            return false;
+        }
+        finally
+        {
+            TryDelete(staging);
+        }
+    }
+
+    private static FileStream? OpenSource(string? path, out long fileLength, out string message)
+    {
+        fileLength = 0;
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        {
+            message = "No cache file was chosen.";
+            return null;
+        }
+
+        try
+        {
+            var info = new FileInfo(path);
+            if (info.Length < MinFileBytes || info.Length > int.MaxValue)
+            {
+                message = "That file's size is not one a bundle can have.";
+                return null;
+            }
+
+            fileLength = info.Length;
+            message = string.Empty;
+            return new FileStream(
+                path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
+                1 << 16, FileOptions.RandomAccess);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            message = $"The file could not be read: {ex.Message}";
+            return null;
+        }
+    }
+
+    private static bool ValidateKey(byte[] key, out string message)
+    {
         if (key.Length is < MinKeyBytes or > MaxKeyBytes || key.Length % 8 != 0)
         {
             message = "A GCM key is 16, 24 or 32 bytes.";
             return false;
         }
 
-        byte[] file;
-        try
-        {
-            var info = new FileInfo(sourcePath);
-            if (info.Length < MinFileBytes || info.Length > int.MaxValue)
-            {
-                message = "That file's size is not one a bundle can have.";
-                return false;
-            }
+        message = string.Empty;
+        return true;
+    }
 
-            file = File.ReadAllBytes(sourcePath);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
-        {
-            message = $"The file could not be read: {ex.Message}";
-            return false;
-        }
-
-        var header = ReadHeader(file);
-        if (header is null)
+    /// <summary>
+    /// The one pass: read the header and the table, write the result's header, then stream every
+    /// block's envelopes into the destination and finish with the rewritten table.
+    /// </summary>
+    private static bool Decrypt(
+        Stream source, long fileLength, Stream destination, byte[] key, out string message)
+    {
+        var plan = ReadHeader(source, fileLength);
+        if (plan is null)
         {
             message = "This is not a UnityFS bundle.";
             return false;
         }
 
-        var plan = header.Value;
-        if ((plan.Flags & EncryptionFlag) == 0)
+        var header = plan.Value;
+        if ((header.Flags & EncryptionFlag) == 0)
         {
             message = "This bundle is not GCM-encrypted, so there is nothing to open.";
             return false;
         }
 
+        source.Seek(header.InfoOffset, SeekOrigin.Begin);
+        var compressedInfo = new byte[header.CompressedInfoBytes];
+        if (!Fill(source, compressedInfo))
+        {
+            message = "The bundle's block table could not be read.";
+            return false;
+        }
+
         var table = AvatarBundleReader.DecodeBlock(
-            file.AsSpan(plan.InfoOffset, plan.CompressedInfoBytes).ToArray(),
-            plan.UncompressedInfoBytes,
-            plan.Flags & TableCodecMask);
+            compressedInfo, header.UncompressedInfoBytes, header.Flags & TableCodecMask);
         if (table is null || table.Length < TablePrefixBytes)
         {
             message = "The bundle's block table could not be decoded.";
@@ -169,7 +264,8 @@ public static class CacheBundleDecryptor
         }
 
         var count = BinaryPrimitives.ReadInt32BigEndian(table.AsSpan(16, 4));
-        if (count is <= 0 or > MaxBlocks || TablePrefixBytes + (count * BlockEntryBytes) > table.Length)
+        if (count is <= 0 or > MaxBlocks ||
+            TablePrefixBytes + (count * BlockEntryBytes) > table.Length)
         {
             message = "The bundle's block table is not readable.";
             return false;
@@ -187,116 +283,141 @@ public static class CacheBundleDecryptor
             }
         }
 
-        // Every block's envelopes in turn: the plaintext is that block's compressed bytes, and the
-        // number of envelopes is however many its stored size's framing says it carried.
-        var plaintext = new byte[plan.DataEnd - plan.DataStart];
-        var written = 0;
-        var rewritten = new int[count];
-        var cursor = plan.DataStart;
-        using var aes = new AesGcm(key, TagBytes);
-        for (var index = 0; index < count; index++)
+        // The result's header: the same one, its flag and the table codec cleared, the table at the
+        // end, and both info sizes equal to the table's own length, which is known already.
+        source.Seek(0, SeekOrigin.Begin);
+        var headerBytes = new byte[header.HeaderEnd];
+        if (!Fill(source, headerBytes))
         {
-            var remaining = stored[index];
-            var produced = 0;
-            while (remaining > 0)
-            {
-                if (cursor + EnvelopeOverhead > plan.DataEnd)
-                {
-                    message = "The data region ends inside a block's envelopes.";
-                    return false;
-                }
-
-                var nonce = file.AsSpan(cursor, NonceBytes);
-                var length = BinaryPrimitives.ReadInt32LittleEndian(file.AsSpan(cursor + NonceBytes, LengthBytes));
-                if (length <= 0 || length > MaxEnvelopePlaintext)
-                {
-                    message = $"An envelope's length ({length}) is not one a block can carry.";
-                    return false;
-                }
-
-                var cipherStart = cursor + NonceBytes + LengthBytes;
-                if (cipherStart + length + TagBytes > plan.DataEnd)
-                {
-                    message = "An envelope overruns the data region.";
-                    return false;
-                }
-
-                try
-                {
-                    aes.Decrypt(
-                        nonce,
-                        file.AsSpan(cipherStart, length),
-                        file.AsSpan(cipherStart + length, TagBytes),
-                        plaintext.AsSpan(written, length));
-                }
-                catch (CryptographicException)
-                {
-                    message = "The key did not authenticate this bundle.";
-                    return false;
-                }
-
-                written += length;
-                produced += length;
-                remaining -= EnvelopeOverhead + length;
-                cursor = cipherStart + length + TagBytes;
-            }
-
-            if (remaining != 0)
-            {
-                message = "A block's envelopes overrun its stored size.";
-                return false;
-            }
-
-            rewritten[index] = produced;
+            message = "The bundle's header could not be read.";
+            return false;
         }
 
-        if (cursor != plan.DataEnd)
+        var flags = (header.Flags & ~EncryptionFlag & ~TableCodecMask) | TableAtEndFlag;
+        BinaryPrimitives.WriteInt32BigEndian(headerBytes.AsSpan(header.FlagsOffset, 4), flags);
+        BinaryPrimitives.WriteInt32BigEndian(headerBytes.AsSpan(header.SizeOffset + 8, 4), table.Length);
+        BinaryPrimitives.WriteInt32BigEndian(headerBytes.AsSpan(header.SizeOffset + 12, 4), table.Length);
+        destination.Write(headerBytes, 0, headerBytes.Length);
+        while (destination.Position % Alignment != 0)
+        {
+            destination.WriteByte(0);
+        }
+
+        source.Seek(header.DataStart, SeekOrigin.Begin);
+        var rewritten = new int[count];
+        var plaintext = ArrayPool<byte>.Shared.Rent(MaxEnvelopePlaintext);
+        var ciphertext = ArrayPool<byte>.Shared.Rent(MaxEnvelopePlaintext);
+        var tag = ArrayPool<byte>.Shared.Rent(TagBytes);
+        Span<byte> nonce = stackalloc byte[NonceBytes];
+        Span<byte> size = stackalloc byte[LengthBytes];
+        try
+        {
+            using var aes = new AesGcm(key, TagBytes);
+            for (var index = 0; index < count; index++)
+            {
+                var remaining = stored[index];
+                var produced = 0;
+                while (remaining > 0)
+                {
+                    if (source.Position + EnvelopeOverhead > header.DataEnd)
+                    {
+                        message = "The data region ends inside a block's envelopes.";
+                        return false;
+                    }
+
+                    if (!Fill(source, nonce) || !Fill(source, size))
+                    {
+                        message = "An envelope's header could not be read.";
+                        return false;
+                    }
+
+                    var length = BinaryPrimitives.ReadInt32LittleEndian(size);
+                    if (length <= 0 || length > MaxEnvelopePlaintext)
+                    {
+                        message = $"An envelope's length ({length}) is not one a block can carry.";
+                        return false;
+                    }
+
+                    if (source.Position + length + TagBytes > header.DataEnd)
+                    {
+                        message = "An envelope overruns the data region.";
+                        return false;
+                    }
+
+                    if (!Fill(source, ciphertext.AsSpan(0, length)) || !Fill(source, tag))
+                    {
+                        message = "An envelope could not be read.";
+                        return false;
+                    }
+
+                    try
+                    {
+                        aes.Decrypt(nonce, ciphertext.AsSpan(0, length), tag, plaintext.AsSpan(0, length));
+                    }
+                    catch (CryptographicException)
+                    {
+                        message = "The key did not authenticate this bundle.";
+                        return false;
+                    }
+
+                    destination.Write(plaintext, 0, length);
+                    produced += length;
+                    remaining -= EnvelopeOverhead + length;
+                }
+
+                if (remaining != 0)
+                {
+                    message = "A block's envelopes overrun its stored size.";
+                    return false;
+                }
+
+                rewritten[index] = produced;
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(plaintext);
+            ArrayPool<byte>.Shared.Return(ciphertext);
+            ArrayPool<byte>.Shared.Return(tag);
+        }
+
+        if (source.Position != header.DataEnd)
         {
             message = "The data region does not end where the table says its blocks do.";
             return false;
         }
 
-        bundle = Rebuild(file, plan, table, rewritten, plaintext.AsSpan(0, written));
+        for (var index = 0; index < count; index++)
+        {
+            BinaryPrimitives.WriteInt32BigEndian(
+                table.AsSpan(TablePrefixBytes + (index * BlockEntryBytes) + 4, 4), rewritten[index]);
+        }
+
+        destination.Write(table, 0, table.Length);
+        var total = destination.Position;
+        destination.Seek(header.SizeOffset, SeekOrigin.Begin);
+        Span<byte> totalBytes = stackalloc byte[8];
+        BinaryPrimitives.WriteInt64BigEndian(totalBytes, total);
+        destination.Write(totalBytes);
+        destination.Seek(0, SeekOrigin.End);
+        destination.Flush();
         message = string.Empty;
         return true;
     }
 
-    /// <summary>
-    /// The bundle as it is once decrypted: the same header with the flag and the table's codec
-    /// cleared, its data region plain, and the table at the end describing the plain blocks.
-    /// </summary>
-    private static byte[] Rebuild(
-        byte[] file, Header plan, byte[] table, int[] rewritten, ReadOnlySpan<byte> plaintext)
+    private static void TryDelete(string path)
     {
-        var newTable = table.ToArray();
-        for (var index = 0; index < rewritten.Length; index++)
+        try
         {
-            BinaryPrimitives.WriteInt32BigEndian(
-                newTable.AsSpan(TablePrefixBytes + (index * BlockEntryBytes) + 4, 4), rewritten[index]);
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
         }
-
-        var headerBytes = file.AsSpan(0, plan.HeaderEnd).ToArray();
-        var flags = (plan.Flags & ~EncryptionFlag & ~TableCodecMask) | TableAtEndFlag;
-        BinaryPrimitives.WriteInt32BigEndian(headerBytes.AsSpan(plan.FlagsOffset, 4), flags);
-        BinaryPrimitives.WriteInt32BigEndian(headerBytes.AsSpan(plan.SizeOffset + 8, 4), newTable.Length);
-        BinaryPrimitives.WriteInt32BigEndian(headerBytes.AsSpan(plan.SizeOffset + 12, 4), newTable.Length);
-
-        using var output = new MemoryStream(headerBytes.Length + plaintext.Length + newTable.Length + Alignment);
-        output.Write(headerBytes);
-
-        // The data region starts on a 16-byte boundary, exactly as the table-at-end flag tells a
-        // reader to look for it.
-        while (output.Position % Alignment != 0)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            output.WriteByte(0);
+            // A staging file left behind is harmless; the next export does not read it.
         }
-
-        output.Write(plaintext);
-        output.Write(newTable);
-
-        var bundle = output.ToArray();
-        BinaryPrimitives.WriteInt64BigEndian(bundle.AsSpan(plan.SizeOffset, 8), bundle.Length);
-        return bundle;
     }
 
     private static bool IsHex(string text)
@@ -332,59 +453,94 @@ public static class CacheBundleDecryptor
         int DataEnd);
 
     /// <summary>The plaintext header facts, read the same way the bundle reader reads them.</summary>
-    private static Header? ReadHeader(ReadOnlySpan<byte> file)
+    private static Header? ReadHeader(Stream stream, long fileLength)
     {
-        if (file.Length < MinFileBytes || !file[..8].SequenceEqual(Signature))
+        Span<byte> head = stackalloc byte[12];
+        if (!Fill(stream, head) || !head[..8].SequenceEqual(Signature))
         {
             return null;
         }
 
-        var version = BinaryPrimitives.ReadInt32BigEndian(file[8..12]);
+        var version = BinaryPrimitives.ReadInt32BigEndian(head[8..12]);
         if (version is < 6 or > 8)
         {
             return null;
         }
 
-        var cursor = SkipText(file, SkipText(file, 12));
-        if (cursor + 20 > file.Length)
+        if (!SkipText(stream) || !SkipText(stream))
         {
             return null;
         }
 
-        var sizeOffset = cursor;
-        var compressedInfo = BinaryPrimitives.ReadInt32BigEndian(file[(sizeOffset + 8)..]);
-        var uncompressedInfo = BinaryPrimitives.ReadInt32BigEndian(file[(sizeOffset + 12)..]);
-        var flags = BinaryPrimitives.ReadInt32BigEndian(file[(sizeOffset + 16)..]);
-        var headerEnd = sizeOffset + 20;
-        if (compressedInfo <= 0 || uncompressedInfo <= 0)
+        Span<byte> tail = stackalloc byte[20];
+        if (!Fill(stream, tail))
+        {
+            return null;
+        }
+
+        var sizeOffset = (int)stream.Position - 20;
+        var compressedInfo = BinaryPrimitives.ReadInt32BigEndian(tail[8..12]);
+        var uncompressedInfo = BinaryPrimitives.ReadInt32BigEndian(tail[12..16]);
+        var flags = BinaryPrimitives.ReadInt32BigEndian(tail[16..20]);
+        var headerEnd = (int)stream.Position;
+        if (compressedInfo <= 0 || compressedInfo > MaxTableBytes || uncompressedInfo <= 0)
         {
             return null;
         }
 
         var tableAtEnd = (flags & TableAtEndFlag) != 0;
-        var infoOffset = tableAtEnd ? file.Length - compressedInfo : Aligned(headerEnd);
-        var dataStart = tableAtEnd ? Aligned(headerEnd) : Aligned(infoOffset + compressedInfo);
-        var dataEnd = tableAtEnd ? infoOffset : file.Length;
-        if (infoOffset < headerEnd || infoOffset + compressedInfo > file.Length || dataStart > dataEnd)
+        var infoOffset = tableAtEnd ? fileLength - compressedInfo : Aligned(headerEnd);
+        var dataStart = tableAtEnd ? Aligned(headerEnd) : Aligned(infoOffset + (long)compressedInfo);
+        var dataEnd = tableAtEnd ? infoOffset : fileLength;
+        if (infoOffset < headerEnd || infoOffset + (long)compressedInfo > fileLength ||
+            dataStart > dataEnd || dataEnd > int.MaxValue)
         {
             return null;
         }
 
-        return new Header(headerEnd, sizeOffset, sizeOffset + 16, flags, compressedInfo,
-            uncompressedInfo, infoOffset, dataStart, dataEnd);
+        return new Header(
+            headerEnd, sizeOffset, sizeOffset + 16, flags, compressedInfo, uncompressedInfo,
+            (int)infoOffset, (int)dataStart, (int)dataEnd);
     }
 
     /// <summary>Skips one NUL-terminated header string, bounded so a corrupt file cannot spin here.</summary>
-    private static int SkipText(ReadOnlySpan<byte> file, int cursor)
+    private static bool SkipText(Stream stream)
     {
-        var limit = Math.Min(file.Length, cursor + 256);
-        while (cursor < limit && file[cursor] != 0)
+        for (var index = 0; index < 256; index++)
         {
-            cursor++;
+            var value = stream.ReadByte();
+            if (value < 0)
+            {
+                return false;
+            }
+
+            if (value == 0)
+            {
+                return true;
+            }
         }
 
-        return Math.Min(cursor + 1, file.Length);
+        return false;
+    }
+
+    private static bool Fill(Stream stream, Span<byte> buffer)
+    {
+        var read = 0;
+        while (read < buffer.Length)
+        {
+            var got = stream.Read(buffer[read..]);
+            if (got <= 0)
+            {
+                return false;
+            }
+
+            read += got;
+        }
+
+        return true;
     }
 
     private static int Aligned(int position) => (position + Alignment - 1) / Alignment * Alignment;
+
+    private static long Aligned(long position) => (position + Alignment - 1) / Alignment * Alignment;
 }

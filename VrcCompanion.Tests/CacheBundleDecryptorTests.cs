@@ -143,6 +143,32 @@ public sealed class CacheBundleDecryptorTests : IDisposable
         Assert.False(CacheBundleDecryptor.TryParseKey(string.Empty, out _));
     }
 
+    [Fact]
+    public void TheStreamedDecryptWritesTheSameBundleTheBytesVersionDoes()
+    {
+        // 150,112 bytes of body makes the block span three envelopes, so the streamed walk has to
+        // write each one's plaintext in order and patch the same table the bytes version does.
+        var written = WriteBundle("streamed", AvatarId, 19, _key, extraBytes: 150_000, encrypted: true);
+
+        Assert.True(CacheBundleDecryptor.TryDecrypt(written.Path, _key, out var expected, out var message), message);
+
+        var output = Path.Combine(_directory, "streamed.vrca");
+        Assert.True(CacheBundleDecryptor.TryDecryptTo(written.Path, output, _key, out message), message);
+        Assert.Equal(expected, File.ReadAllBytes(output));
+    }
+
+    [Fact]
+    public void ARefusedStreamedDecryptLeavesNoFile()
+    {
+        var written = WriteBundle("refused", AvatarId, 19, _key, extraBytes: 0, encrypted: true);
+        var other = SHA256.HashData(Encoding.UTF8.GetBytes("a different key"));
+        var output = Path.Combine(_directory, "refused.vrca");
+
+        Assert.False(CacheBundleDecryptor.TryDecryptTo(written.Path, output, other, out var message));
+        Assert.Contains("authenticate", message, StringComparison.OrdinalIgnoreCase);
+        Assert.False(File.Exists(output));
+    }
+
     private static byte[] BuildBody(string avatarId, int platform)
     {
         var body = new MemoryStream();
