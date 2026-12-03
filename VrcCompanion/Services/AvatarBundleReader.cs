@@ -86,7 +86,7 @@ public static class AvatarBundleReader
     private const int EncryptionFlag = 0x400;
     private const int TableAtEndFlag = 0x80;
     private const int UuidLength = 36;
-    private const int MaxBlocks = 4096;
+    private const int MaxBlocks = 65536;
     private const int MaxBlockBytes = 64 * 1024 * 1024;
     private const int MaxTableBytes = 8 * 1024 * 1024;
     private const int Alignment = 16;

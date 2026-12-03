@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.IO;
+using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using VrcCompanion.Models;
@@ -29,6 +30,8 @@ public sealed class CacheViewerViewModel : ViewModelBase
     private long _lockedBytes;
     private string _statusText = "Press \u201CScan the cache\u201D to read VRChat's bundle cache.";
     private string _summaryText = "Nothing has been copied out yet.";
+    private string _decryptKey = string.Empty;
+    private string _decryptStatus = string.Empty;
 
     public CacheViewerViewModel()
     {
@@ -45,6 +48,9 @@ public sealed class CacheViewerViewModel : ViewModelBase
         ShowLockedCommand = new RelayCommand<CacheLockedItem>(
             item => Open(item.Path),
             item => item is not null && File.Exists(item.Path));
+        DecryptCommand = new RelayCommand<CacheLockedItem>(
+            item => _ = DecryptAsync(item),
+            item => item is not null && !IsBusy);
     }
 
     /// <summary>The rows of the page on screen; the grid binds to this.</summary>
@@ -65,10 +71,10 @@ public sealed class CacheViewerViewModel : ViewModelBase
 
     public string LockedHeader => Locked.Count == 0
         ? string.Empty
-        : $"Encrypted, unreadable offline: {Locked.Count} of {_lockedInCache} file(s), " +
+        : $"Encrypted: {Locked.Count} of {_lockedInCache} file(s), " +
           $"{_lockedBytes / (1024d * 1024d * 1024d):N1} GB of the cache. VRChat's client fetches each " +
-          "file's key from its servers, so nothing here can be opened - it is listed so you can see the " +
-          "bundle you just switched into is really there. None of it is copied.";
+          "file's key from its servers. A world id derives its own key; an avatar's has to be pasted. " +
+          "Paste one below to open a file, or leave it empty and nothing here is touched.";
 
     /// <summary>How much of the cache this list is a window on, said in one line.</summary>
     public string SkippedHeader => Skipped.Count == 0
@@ -89,6 +95,23 @@ public sealed class CacheViewerViewModel : ViewModelBase
 
     /// <summary>Opens Explorer on an encrypted cache file, which is all that can be done with one.</summary>
     public RelayCommand<CacheLockedItem> ShowLockedCommand { get; }
+
+    /// <summary>A world id that derives its key, or the key itself in hex or base64.</summary>
+    public string DecryptKey
+    {
+        get => _decryptKey;
+        set => SetProperty(ref _decryptKey, value);
+    }
+
+    /// <summary>What the last attempt to open an encrypted file did, said in one line.</summary>
+    public string DecryptStatus
+    {
+        get => _decryptStatus;
+        private set => SetProperty(ref _decryptStatus, value);
+    }
+
+    /// <summary>Opens one encrypted cache file with <see cref="DecryptKey"/> and writes it out.</summary>
+    public RelayCommand<CacheLockedItem> DecryptCommand { get; }
 
     /// <summary>Reads one avatar's record; set by the shell to the VRChat client.</summary>
     public Func<string, Task<Avatar?>>? AvatarLookup { get; set; }
@@ -119,6 +142,7 @@ public sealed class CacheViewerViewModel : ViewModelBase
             {
                 ScanCommand.RaiseCanExecuteChanged();
                 ReloadCommand.RaiseCanExecuteChanged();
+                DecryptCommand.RaiseCanExecuteChanged();
             }
         }
     }
@@ -129,12 +153,11 @@ public sealed class CacheViewerViewModel : ViewModelBase
 
     /// <summary>The two reasons the page can be short, said plainly rather than left to a blank grid.</summary>
     public string EncryptionNote =>
-        "Only bundles VRChat cached in the clear can be copied out. A bundle whose blocks carry " +
-        "VRChat's GCM flag is encrypted with a key its servers issue per file, so nobody can open one " +
-        "from the disk alone; those are counted and left untouched. An impostor build - the stand-in " +
-        "the client draws for distant players, not an avatar's uploaded bundle - is never copied " +
-        "either: it is counted and skipped, so this folder only ever holds bundles that can be " +
-        "uploaded.";
+        "A scan copies out only the bundles VRChat cached in the clear. A bundle whose blocks carry " +
+        "VRChat's GCM flag needs a world id, which derives its key, or the key itself: paste it below and open the " +
+        "file from its card. An impostor build - the stand-in the client draws for distant players, " +
+        "not an avatar's uploaded bundle - is never copied either: it is counted and skipped, so this " +
+        "folder only ever holds bundles that can be uploaded.";
 
     /// <summary>Reads the exported folder once, the first time the section is shown.</summary>
     public async Task EnsureLoadedAsync()
@@ -145,6 +168,147 @@ public sealed class CacheViewerViewModel : ViewModelBase
         }
 
         await LoadAsync(force: false).ConfigureAwait(true);
+    }
+
+    /// <summary>
+    /// Opens one encrypted file with the pasted key and writes the bundle into the cache view
+    /// folder, named the way a restore reads it, so the file stops being a locked row.
+    /// </summary>
+    private async Task DecryptAsync(CacheLockedItem? item)
+    {
+        if (item is null || IsBusy)
+        {
+            return;
+        }
+
+        var typed = DecryptKey.Trim();
+        byte[] key;
+        string? knownWorldId = null;
+        if (typed.StartsWith("wrld_", StringComparison.OrdinalIgnoreCase) && typed.Length >= 41)
+        {
+            knownWorldId = typed[..41];
+            key = CacheBundleDecryptor.WorldKey(knownWorldId);
+        }
+        else if (typed.StartsWith("avtr_", StringComparison.OrdinalIgnoreCase))
+        {
+            // A world's key follows from its id; an avatar's is handed to VRChat's client per
+            // file version, so an avatar id cannot produce one and saying otherwise would be a
+            // promise this cannot keep.
+            DecryptStatus =
+                "An avatar's key is issued per file by VRChat's client, so its id cannot derive it. " +
+                "Paste the avatar's key as hex or base64.";
+            return;
+        }
+        else if (!CacheBundleDecryptor.TryParseKey(typed, out key))
+        {
+            DecryptStatus = "Paste a world id from VRChat's log, or the key VRChat's client holds for the file.";
+            return;
+        }
+
+        IsBusy = true;
+        DecryptStatus = "Opening the bundle\u2026";
+        string? scratch = null;
+        try
+        {
+            if (!CacheBundleDecryptor.TryDecrypt(item.Path, key, out var bundle, out var problem))
+            {
+                DecryptStatus = problem;
+                return;
+            }
+
+            CacheViewStore.EnsureFolders();
+            scratch = Path.Combine(CacheViewStore.Root, "opened-" + Guid.NewGuid().ToString("N") + ".tmp");
+            File.WriteAllBytes(scratch, bundle);
+
+            // The opened bundle goes back through the reader every export uses, so the name, the
+            // platform and the id are what the file itself says rather than a guess from the key.
+            // A world's bundle is a scene, so it carries no prefab path to read the id from: the
+            // id the key was derived from is the id it has. An avatar's bundle names itself.
+            var info = AvatarBundleReader.Inspect(scratch);
+            var id = info?.AvatarId ?? info?.WorldId ?? knownWorldId;
+            if (id is null)
+            {
+                DecryptStatus = "The bundle opened, but nothing in it names the world it is. Paste its world id.";
+                return;
+            }
+
+            var kind = info?.IsAvatar == true ? "avatar" : "world";
+            var entry = await EntryForAsync(info, id, kind, bundle.Length).ConfigureAwait(true);
+            entry.Source = item.Path;
+            entry.FileName = CacheViewStore.FileNameFor(
+                entry.Kind, entry.Id, entry.Name, entry.AuthorName, entry.Platform);
+            var target = CacheViewStore.FilePathFor(entry);
+            File.Move(scratch, target, overwrite: true);
+            scratch = null;
+            entry.FileName = Path.GetFileName(target);
+            CacheViewStore.Save(entry);
+            await LoadAsync(force: true).ConfigureAwait(true);
+            DecryptStatus = $"Wrote {entry.FileName} into the cache view folder.";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException
+                                       or ArgumentException)
+        {
+            DecryptStatus = $"The bundle could not be written: {ex.Message}";
+        }
+        finally
+        {
+            if (scratch is not null && File.Exists(scratch))
+            {
+                try
+                {
+                    File.Delete(scratch);
+                }
+                catch (IOException)
+                {
+                    // A scratch file left behind is harmless; the next scan does not read it.
+                }
+            }
+
+            IsBusy = false;
+        }
+    }
+
+    /// <summary>The record an export would write, from the bundle that was just opened.</summary>
+    private async Task<CacheViewEntry> EntryForAsync(
+        AvatarBundleInspection? info, string id, string kind, long fileBytes)
+    {
+        var entry = new CacheViewEntry
+        {
+            Id = id,
+            Kind = kind,
+            Platform = info?.Platform ?? string.Empty,
+            UnityVersion = info is null
+                ? string.Empty
+                : info.BuildUnityVersion.Length > 0 ? info.BuildUnityVersion : info.UnityVersion,
+            FileBytes = fileBytes,
+            DecodedBytes = info?.DecodedBytes ?? 0,
+            SavedAt = DateTimeOffset.UtcNow
+        };
+
+        try
+        {
+            if (kind == "avatar" && AvatarLookup is not null)
+            {
+                var avatar = await AvatarLookup(id).ConfigureAwait(true);
+                entry.Name = avatar?.DisplayName ?? string.Empty;
+                entry.AuthorName = avatar?.AuthorName ?? string.Empty;
+                entry.ReleaseStatus = avatar?.ReleaseStatus ?? string.Empty;
+                entry.ImageUrl = avatar?.ImageUrl ?? string.Empty;
+            }
+            else if (kind == "world" && WorldLookup is not null)
+            {
+                var world = await WorldLookup(id).ConfigureAwait(true);
+                entry.Name = world?.Name ?? string.Empty;
+                entry.AuthorName = world?.AuthorName ?? string.Empty;
+                entry.ImageUrl = world?.ImageUrl ?? string.Empty;
+            }
+        }
+        catch (Exception ex) when (ex is VrcApiException or HttpRequestException or OperationCanceledException)
+        {
+            // A record that cannot be read leaves the file named from its id, as a scan does.
+        }
+
+        return entry;
     }
 
     /// <summary>Reads the cache, copies what it holds out, then shows the folder as it is now.</summary>

@@ -264,6 +264,15 @@
                             FontSize="9"
                             HorizontalAlignment="Stretch"
                             Margin="0,6,0,0" />
+                    <Button Content="Open with the key"
+                            Style="{StaticResource SmallButton}"
+                            Command="{Binding DataContext.DecryptCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                            CommandParameter="{Binding}"
+                            Padding="8,3"
+                            FontSize="9"
+                            HorizontalAlignment="Stretch"
+                            Margin="0,4,0,0"
+                            ToolTip="Open this file with the key pasted above" />
                 </StackPanel>
             </Border>
         </DataTemplate>
@@ -391,6 +400,23 @@
                            Style="{StaticResource MutedText}"
                            FontSize="10.5"
                            TextWrapping="Wrap" />
+                <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                    <TextBox Text="{Binding DecryptKey, UpdateSourceTrigger=PropertyChanged}"
+                             Width="380"
+                             Padding="7,4"
+                             FontFamily="Consolas"
+                             FontSize="10"
+                             Background="{StaticResource InputBrush}"
+                             Foreground="{StaticResource TextBrush}"
+                             BorderBrush="{StaticResource BorderBrush}"
+                             ToolTip="A world id from VRChat's output_log (its key follows), or an avatar's key in hex or base64" />
+                    <TextBlock Text="{Binding DecryptStatus}"
+                               Style="{StaticResource MutedText}"
+                               FontSize="10"
+                               Margin="8,0,0,0"
+                               VerticalAlignment="Center"
+                               TextWrapping="Wrap" />
+                </StackPanel>
                 <ScrollViewer HorizontalScrollBarVisibility="Auto"
                               VerticalScrollBarVisibility="Disabled"
                               Margin="0,8,0,0">

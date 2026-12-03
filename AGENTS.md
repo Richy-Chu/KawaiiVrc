@@ -12,7 +12,7 @@ newer SDK may be the local default: to check SDK 8 compatibility, write a `globa
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.218**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.222**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -128,6 +128,36 @@ file inline and never freed it.
 
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
+
+### What 1.0.222 changed
+
+- **A bundle VRChat's client wrote encrypted can be opened from the Cache view page.** The header and
+  the block table are plaintext; only the data region is ciphertext, as a run of
+  `[12 B nonce][4 B little-endian length][ciphertext][16 B tag]` envelopes, at most 64 KiB of a
+  block each, with the 32 B of framing counted in each block's stored size. `CacheBundleDecryptor`
+  walks every block's envelopes with AES-256-GCM, strips the framing, clears `0x400`, puts the table
+  at the end and rewrites each block's stored size and both sizes in the header. Measured on the
+  reader's cache: `13DA57922B9A413B\71e00e6b…\__data` 673,539,668 B → 673,203,700 B, the 335,968 B
+  difference being 10,499 envelopes × 32 B; the output reads as an unencrypted UnityFS bundle with
+  its 5,417 blocks and its three `BuildPlayer-Original 1` nodes.
+- **A world id derives its key; an avatar id cannot.** `WorldKey` is
+  `SHA256(utf8(worldId + "-MKEf6M…"))`, checked against two real files for two ids taken from the
+  log's `Joining` lines (`wrld_a55a1069…` and `wrld_0f2ec2c6…`). An avatar's key is handed to
+  VRChat's client per file version, and 92 avatar ids from the log tested against 89 encrypted
+  cache files authenticated none of them; VRC1337/VRChatStudio's README says the same (a VRCA needs
+  its `encryptionKey`), as does the 2026 static analysis of the Unity 6 client. **Do not let an
+  avatar id look like a key source:** the page accepts the key itself for an avatar and says why it
+  cannot take the id.
+- **The block ceiling was too low for a real world.** `MaxBlocks` was 4,096 and that world's table
+  holds 5,417, which read as "the block table is not readable". It is 65,536 in the decryptor and in
+  `AvatarBundleReader`, which reads the same table after a decrypt.
+- **The page names what it opens the way a restore reads it.** `CacheViewerViewModel.DecryptAsync`
+  writes the bundle through `AvatarBundleReader.Inspect`, so an avatar is named from its own prefab
+  path and folder, and a world - a scene, which carries no prefab path - is named from the id the
+  key came from. It then rescans, so the row moves out of the encrypted strip.
+- **Tests:** `CacheBundleDecryptorTests` builds bundles the way the client writes them and pins the
+  flag clearing, a block spanning three envelopes, two blocks each with their own envelopes, the
+  wrong key, an unencrypted bundle, the world derivation and hex/base64 parsing.
 
 ### What 1.0.218 changed
 
