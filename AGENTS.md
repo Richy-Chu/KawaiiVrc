@@ -12,7 +12,7 @@ newer SDK may be the local default: to check SDK 8 compatibility, write a `globa
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.224**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.225**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -128,6 +128,19 @@ file inline and never freed it.
 
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
+
+### What 1.0.225 changed
+
+- **An avatar's standard bundle is asked about before its security variant.** A record can name the
+  upload twice - the `standard` bundle the avatar was published as and a `security` copy VRChat
+  downloaded to scan - and it does not promise which comes first. `CacheBundleKeys.PackageFileRefs`
+  orders the packages by variant (`standard`, then a record with no variant, then `security`, then
+  anything else; `OrderBy` is stable, so equal ranks keep the record's order) before taking the first
+  `MaxPackages` refs, so the key the page asks for is the one for the bundle a cache file holds. The
+  scan stays behind it as the fallback, because the copy in the cache can be the scanned one.
+- **Tests:** `AnAvatarRecordAsksAboutItsStandardBundleBeforeTheSecurityVariant` pins the order for a
+  record that lists both variants of both platforms, and that a record naming only the scan still
+  gets it asked about.
 
 ### What 1.0.224 changed
 

@@ -60,13 +60,21 @@ public static class CacheBundleKeys
     /// <summary>
     /// The file id and version of each bundle an avatar record names, with its platform. Impostor
     /// packages are left out: they are VRChat's stand-ins, not the avatar's own upload.
+    ///
+    /// A record can name a scanned copy of the upload as its "security" variant beside the real
+    /// "standard" one, and it does not promise which comes first. The standard bundle is the one
+    /// the avatar was published as, so it is asked about first; the scan stays behind it, because
+    /// the copy in the cache can be the scanned one VRChat downloaded to analyse.
     /// </summary>
     public static IReadOnlyList<(string Platform, string FileId, int Version)> PackageFileRefs(Avatar avatar)
     {
         var refs = new List<(string Platform, string FileId, int Version)>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var package in avatar.UnityPackages.Where(package => !package.IsImpostor))
+        // OrderBy is stable, so packages of equal rank keep the record's own order.
+        foreach (var package in avatar.UnityPackages
+                     .Where(package => !package.IsImpostor)
+                     .OrderBy(package => VariantRank(package.Variant)))
         {
             if (!VrcFileUpload.TryParseFileUrl(package.AssetUrl, out var fileId, out var version))
             {
@@ -97,4 +105,13 @@ public static class CacheBundleKeys
 
         return refs.Take(MaxPackages).ToList();
     }
+
+    /// <summary>Which of an avatar's file variants is asked about first; 0 is the real upload.</summary>
+    private static int VariantRank(string? variant) => variant?.Trim().ToLowerInvariant() switch
+    {
+        "standard" => 0,
+        null or "" => 1,
+        "security" => 2,
+        _ => 3
+    };
 }

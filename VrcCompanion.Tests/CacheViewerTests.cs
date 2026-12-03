@@ -599,6 +599,75 @@ public sealed class CacheViewerTests : IDisposable
         Assert.Equal(("Quest", "file_quest", 1), refs[1]);
     }
 
+    [Fact]
+    public void AnAvatarRecordAsksAboutItsStandardBundleBeforeTheSecurityVariant()
+    {
+        // A record names a scanned copy of an upload as its "security" variant, sometimes ahead
+        // of the real one. The standard bundle is what the avatar was published as and what a
+        // restore can use, so its key is asked for first; the scan is kept behind it because the
+        // copy in the cache can be the one VRChat downloaded to analyse.
+        var avatar = new Avatar
+        {
+            Id = AvatarId,
+            UnityPackages =
+            {
+                new AvatarUnityPackage
+                {
+                    Platform = "standalonewindows",
+                    Variant = "security",
+                    AssetUrl = "https://api.vrchat.cloud/api/1/file/file_pc_scan/1/variant/security"
+                },
+                new AvatarUnityPackage
+                {
+                    Platform = "standalonewindows",
+                    Variant = "standard",
+                    AssetUrl = "https://api.vrchat.cloud/api/1/file/file_pc/1/file"
+                },
+                new AvatarUnityPackage
+                {
+                    Platform = "android",
+                    Variant = "security",
+                    AssetUrl = "https://api.vrchat.cloud/api/1/file/file_quest_scan/2/variant/security"
+                },
+                new AvatarUnityPackage
+                {
+                    Platform = "android",
+                    Variant = "standard",
+                    AssetUrl = "https://api.vrchat.cloud/api/1/file/file_quest/2/file"
+                }
+            }
+        };
+
+        var refs = CacheBundleKeys.PackageFileRefs(avatar);
+
+        Assert.Equal(
+            new[]
+            {
+                ("PC", "file_pc", 1),
+                ("Quest", "file_quest", 2),
+                ("PC", "file_pc_scan", 1),
+                ("Quest", "file_quest_scan", 2)
+            },
+            refs);
+
+        // A record that names only the scanned copy still gets that file asked about.
+        var scanOnly = new Avatar
+        {
+            Id = AvatarId,
+            UnityPackages =
+            {
+                new AvatarUnityPackage
+                {
+                    Platform = "standalonewindows",
+                    Variant = "security",
+                    AssetUrl = "https://api.vrchat.cloud/api/1/file/file_pc_scan/1/variant/security"
+                }
+            }
+        };
+
+        Assert.Equal(new[] { ("PC", "file_pc_scan", 1) }, CacheBundleKeys.PackageFileRefs(scanOnly));
+    }
+
     /// <summary>
     /// One minimal UnityFS archive: a plaintext block holding a SerializedFile header, its
     /// target platform, and the prefab path VRChat stores an avatar's own prefab at. The
