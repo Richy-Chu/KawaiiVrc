@@ -390,6 +390,8 @@ public sealed class CacheViewerViewModel : ViewModelBase
                 entry.Name = avatar?.DisplayName ?? string.Empty;
                 entry.AuthorName = avatar?.AuthorName ?? string.Empty;
                 entry.ReleaseStatus = avatar?.ReleaseStatus ?? string.Empty;
+                // A record carries the full image and its thumbnail; either one is a picture,
+                // so an empty full-size URL still shows the avatar.
                 entry.ImageUrl = !string.IsNullOrWhiteSpace(avatar?.ImageUrl)
                     ? avatar!.ImageUrl
                     : avatar?.ThumbnailImageUrl ?? string.Empty;
@@ -399,9 +401,9 @@ public sealed class CacheViewerViewModel : ViewModelBase
                 var world = await WorldLookup(id).ConfigureAwait(true);
                 entry.Name = world?.Name ?? string.Empty;
                 entry.AuthorName = world?.AuthorName ?? string.Empty;
-                entry.ImageUrl = !string.IsNullOrWhiteSpace(world?.ImageUrl)
-                    ? world!.ImageUrl
-                    : world?.ThumbnailImageUrl ?? string.Empty;
+                entry.ImageUrl = !string.IsNullOrWhiteSpace(world?.ThumbnailImageUrl)
+                    ? world!.ThumbnailImageUrl
+                    : world?.ImageUrl ?? string.Empty;
             }
         }
         catch (Exception ex) when (ex is VrcApiException or HttpRequestException or OperationCanceledException)

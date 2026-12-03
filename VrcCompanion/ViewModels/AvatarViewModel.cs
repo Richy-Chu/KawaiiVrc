@@ -4142,11 +4142,7 @@ public sealed class AvatarViewModel : ViewModelBase
     /// bundle VRChat already marked unloadable.
     /// </summary>
     private static IEnumerable<AvatarUnityPackage> BundlesOf(Avatar avatar) =>
-        avatar.UnityPackages.Where(package =>
-            !package.IsImpostor &&
-            !string.Equals(package.ScanStatus, "failed", StringComparison.OrdinalIgnoreCase) &&
-            !string.IsNullOrWhiteSpace(package.AssetUrl) &&
-            (VrcFileUpload.IsPcPlatform(package.Platform) || VrcFileUpload.IsAndroidPlatform(package.Platform)));
+        VrcFileUpload.DownloadableBundles(avatar);
 
     /// <summary>
     /// Saves one card's own bundle into its page's folder. VRChat serves a bundle only to the

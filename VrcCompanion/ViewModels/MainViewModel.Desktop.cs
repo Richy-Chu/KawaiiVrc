@@ -2977,11 +2977,7 @@ public sealed partial class MainViewModel
 
     /// <summary>Every real bundle of an avatar: the PC one, the Quest one, or both.</summary>
     private static IEnumerable<AvatarUnityPackage> BundlesOf(Avatar avatar) =>
-        avatar.UnityPackages.Where(package =>
-            !package.IsImpostor &&
-            !string.Equals(package.ScanStatus, "failed", StringComparison.OrdinalIgnoreCase) &&
-            !string.IsNullOrWhiteSpace(package.AssetUrl) &&
-            (VrcFileUpload.IsPcPlatform(package.Platform) || VrcFileUpload.IsAndroidPlatform(package.Platform)));
+        VrcFileUpload.DownloadableBundles(avatar);
 
     /// <summary>One bundle of one saved avatar that still has to come down.</summary>
     private sealed record BundleJob(

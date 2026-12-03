@@ -74,7 +74,7 @@ public static class CacheBundleKeys
         // OrderBy is stable, so packages of equal rank keep the record's own order.
         foreach (var package in avatar.UnityPackages
                      .Where(package => !package.IsImpostor)
-                     .OrderBy(package => VariantRank(package.Variant)))
+                     .OrderBy(package => VrcFileUpload.VariantRank(package.Variant)))
         {
             if (!VrcFileUpload.TryParseFileUrl(package.AssetUrl, out var fileId, out var version))
             {
@@ -105,13 +105,4 @@ public static class CacheBundleKeys
 
         return refs.Take(MaxPackages).ToList();
     }
-
-    /// <summary>Which of an avatar's file variants is asked about first; 0 is the real upload.</summary>
-    private static int VariantRank(string? variant) => variant?.Trim().ToLowerInvariant() switch
-    {
-        "standard" => 0,
-        null or "" => 1,
-        "security" => 2,
-        _ => 3
-    };
 }

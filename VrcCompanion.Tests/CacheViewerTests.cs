@@ -668,13 +668,74 @@ public sealed class CacheViewerTests : IDisposable
         Assert.Equal(new[] { ("PC", "file_pc_scan", 1) }, CacheBundleKeys.PackageFileRefs(scanOnly));
     }
 
+    [Fact]
+    public async Task AnExportedCardShowsTheRecordThumbnailWhenTheFullPictureIsMissing()
+    {
+        // A world's record can list only its thumbnail; the card's picture came from the full
+        // image alone, so the world was drawn as a letter with nothing to look at.
+        WriteBundle(
+            Path.Combine(_directory, "Cache-WindowsPlayer", "thumb", "0", "__data"),
+            AvatarId, platform: 19, encrypted: false);
+        WriteBundle(
+            Path.Combine(_directory, "Cache-WindowsPlayer", "thumb-world", "0", "__data"),
+            "wrld_11111111-2222-3333-4444-555555555555", platform: 19, encrypted: false);
+
+        static Task<Avatar?> AvatarLookup(string id) => Task.FromResult<Avatar?>(new Avatar
+        {
+            Id = id,
+            Name = "Thumbnail Neko",
+            AuthorName = "Kawaii",
+            ImageUrl = string.Empty,
+            ThumbnailImageUrl = "https://api.vrchat.cloud/api/1/file/file_thumb/1/file"
+        });
+
+        static Task<VrcWorld?> WorldLookup(string id) => Task.FromResult<VrcWorld?>(new VrcWorld
+        {
+            Id = id,
+            Name = "Thumbnail world",
+            AuthorName = "Kawaii",
+            ImageUrl = string.Empty,
+            ThumbnailImageUrl = "https://api.vrchat.cloud/api/1/file/file_wthumb/1/file"
+        });
+
+        var result = await CacheViewExporter.RunAsync(AvatarLookup, WorldLookup);
+
+        var avatar = new CacheViewItem(
+            result.Entries.First(entry => !entry.IsWorld));
+        Assert.True(avatar.HasPicture);
+        Assert.EndsWith("/api/1/image/file_thumb/1/512", avatar.ImageUrl, StringComparison.Ordinal);
+
+        var world = new CacheViewItem(
+            result.Entries.First(entry => entry.IsWorld));
+        Assert.True(world.HasPicture);
+        Assert.EndsWith("/api/1/image/file_wthumb/1/512", world.ImageUrl, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AReadableBundleThatNamesNoAssetIsCountedAndNeverNamedAsAnAvatar()
+    {
+        // A world's bundle is a scene: it carries no prefab path, so there is no id to record.
+        // Reading one as an avatar with no id would stop the whole scan.
+        WriteBundle(
+            Path.Combine(_directory, "Cache-WindowsPlayer", "scene", "0", "__data"),
+            AvatarId, platform: 19, encrypted: false, namesAnAsset: false);
+
+        var result = await CacheViewExporter.RunAsync(null, null);
+
+        Assert.Equal(0, result.Files);
+        Assert.Empty(result.Entries);
+        Assert.Contains("are not one", result.Message, StringComparison.Ordinal);
+        Assert.Contains("No uploadable avatar or world bundle", result.Message, StringComparison.Ordinal);
+    }
+
     /// <summary>
     /// One minimal UnityFS archive: a plaintext block holding a SerializedFile header, its
     /// target platform, and the prefab path VRChat stores an avatar's own prefab at. The
     /// encrypted variant sets the GCM flag and its blocks are never asked for.
     /// </summary>
     private static void WriteBundle(string path, string avatarId, int platform, bool encrypted,
-        bool tableAtEnd = false, bool impostor = false, byte[]? key = null)
+        bool tableAtEnd = false, bool impostor = false, byte[]? key = null,
+        bool namesAnAsset = true)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
 
@@ -690,8 +751,11 @@ public sealed class CacheViewerTests : IDisposable
         var platformBytes = new byte[4];
         BinaryPrimitives.WriteInt32LittleEndian(platformBytes, platform);
         body.Write(platformBytes);
-        body.Write(Encoding.ASCII.GetBytes(
-            $"assets/prefab-id-v1_{avatarId}_1234.prefab"));
+        if (namesAnAsset)
+        {
+            body.Write(Encoding.ASCII.GetBytes(
+                $"assets/prefab-id-v1_{avatarId}_1234.prefab"));
+        }
         if (impostor)
         {
             body.Write(Encoding.ASCII.GetBytes("VRC.Impostors") );

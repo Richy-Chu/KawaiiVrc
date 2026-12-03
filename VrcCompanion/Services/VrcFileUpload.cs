@@ -5,6 +5,7 @@ using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using VrcCompanion.Models;
 
 namespace VrcCompanion.Services;
 
@@ -127,6 +128,34 @@ public static class VrcFileUpload
 
     /// <summary>"PC" or "Quest", the words the interface uses for a platform.</summary>
     public static string PlatformLabel(string? platform) => IsAndroidPlatform(platform) ? "Quest" : "PC";
+
+    /// <summary>
+    /// Which of an avatar's files a save should take when a platform has more than one: 0 is the
+    /// standard bundle the avatar was published as, and behind it a record with no variant and
+    /// then the "security" copy VRChat downloaded to scan. The scan is a modified file, so a copy
+    /// of it uploads as a different avatar than the one it came from.
+    /// </summary>
+    public static int VariantRank(string? variant) => variant?.Trim().ToLowerInvariant() switch
+    {
+        "standard" => 0,
+        null or "" => 1,
+        "security" => 2,
+        _ => 3
+    };
+
+    /// <summary>
+    /// The bundles a save may download: a real PC or Quest upload that VRChat reported a file for,
+    /// standard before a security scan, with impostors and failed scans left out. One selector for
+    /// the card save and the backup, so both take the same file for a platform.
+    /// </summary>
+    public static IEnumerable<AvatarUnityPackage> DownloadableBundles(Avatar avatar) =>
+        avatar.UnityPackages
+            .Where(package =>
+                !package.IsImpostor &&
+                !string.Equals(package.ScanStatus, "failed", StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(package.AssetUrl) &&
+                (IsPcPlatform(package.Platform) || IsAndroidPlatform(package.Platform)))
+            .OrderBy(package => VariantRank(package.Variant));
 
     public static string MimeTypeFor(string extension) => extension.ToLowerInvariant() switch
     {

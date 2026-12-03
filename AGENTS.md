@@ -12,7 +12,7 @@ newer SDK may be the local default: to check SDK 8 compatibility, write a `globa
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.225**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.226**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -128,6 +128,28 @@ file inline and never freed it.
 
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
+
+### What 1.0.226 changed
+
+- **A save takes the standard bundle, not the security scan.** `AvatarViewModel.BundlesOf` and
+  `MainViewModel.Desktop.BundlesOf` kept a copy each of the same filter; both are now
+  `VrcFileUpload.DownloadableBundles`, which orders by `VrcFileUpload.VariantRank` (moved out of
+  `CacheBundleKeys`, which still asks standard-first), so the card save, the backup and the cache
+  page all take the same file for a platform. Measured on the reader's cache: none of the 25 own
+  avatars checked owns a bundle there (12,550 key checks, 0 matches); the cache holds world
+  bundles, whose keys derive offline (7 of 50 visited worlds matched).
+- **A card keeps the record's thumbnail when the full picture is missing.** `CacheViewExporter`
+  read `avatar.ImageUrl` / `world.ImageUrl` alone, so a record with only its thumbnail was drawn
+  as a letter; both now fall back to the thumbnail, worlds taking their own first
+  (`AvatarPicture`/`WorldPicture`, and the same in `CacheViewerViewModel.EntryForAsync`).
+- **A readable bundle that names no asset cannot be read as an avatar.** `RunAsync` sent every
+  non-avatar bundle to `WorldEntryAsync`, which dereferences `info.WorldId!`; a world bundle is a
+  scene and carries no prefab path (verified on the reader's `1's Optimized Box` bundle: neither
+  `prefab-id-v1_wrld_` nor `prefab-id-v1_avtr_`, only an `m_Main/` container), so it is now
+  counted as one of the "others" and skipped instead of stopping the scan.
+- **Tests:** `ASaveDownloadsTheStandardBundleNotTheScannedCopy` (`AvatarBundleSaveTests`),
+  `AnExportedCardShowsTheRecordThumbnailWhenTheFullPictureIsMissing` and
+  `AReadableBundleThatNamesNoAssetIsCountedAndNeverNamedAsAnAvatar` (`CacheViewerTests`).
 
 ### What 1.0.225 changed
 

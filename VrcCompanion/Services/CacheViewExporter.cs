@@ -147,9 +147,14 @@ public static class CacheViewExporter
             var id = info.AvatarId ?? info.WorldId!;
             progress?.Report($"Naming {id}…");
 
+            // A readable bundle that names no prefab path - a world's scene, or any other
+            // cached asset - has no id to record, so it is one of the "others" counted above
+            // rather than an avatar with no id, which would dereference nothing.
             var entry = info.IsAvatar
                 ? await AvatarEntryAsync(info, avatarLookup, token).ConfigureAwait(false)
-                : await WorldEntryAsync(info, worldLookup, token).ConfigureAwait(false);
+                : info.IsWorld
+                    ? await WorldEntryAsync(info, worldLookup, token).ConfigureAwait(false)
+                    : null;
             if (entry is null)
             {
                 continue;
@@ -235,14 +240,14 @@ public static class CacheViewExporter
                     var avatar = await avatarLookup(id).ConfigureAwait(false);
                     name = avatar?.DisplayName ?? string.Empty;
                     author = avatar?.AuthorName ?? string.Empty;
-                    picture = avatar?.ImageUrl ?? string.Empty;
+                    picture = AvatarPicture(avatar);
                 }
                 else if (info.IsWorld && worldLookup is not null)
                 {
                     var world = await worldLookup(id).ConfigureAwait(false);
                     name = world?.Name ?? string.Empty;
                     author = world?.AuthorName ?? string.Empty;
-                    picture = world?.ImageUrl ?? string.Empty;
+                    picture = WorldPicture(world);
                 }
             }
             catch (Exception ex) when (ex is VrcApiException or HttpRequestException or OperationCanceledException)
@@ -307,9 +312,7 @@ public static class CacheViewExporter
             AuthorId = avatar?.AuthorId ?? string.Empty,
             AuthorName = avatar?.AuthorName ?? string.Empty,
             ReleaseStatus = avatar?.ReleaseStatus ?? string.Empty,
-            // VRChat's own picture URL is what the record holds; the card asks for a
-            // thumbnail of it, the way every other avatar card in the app does.
-            ImageUrl = avatar?.ImageUrl ?? string.Empty,
+            ImageUrl = AvatarPicture(avatar),
             Platform = info.Platform,
             FileBytes = info.FileBytes,
             DecodedBytes = info.DecodedBytes,
@@ -319,6 +322,20 @@ public static class CacheViewExporter
             Note = notesForCopy(avatar is null)
         };
     }
+
+    /// <summary>
+    /// The picture for an avatar. A record carries the full image and its thumbnail; either one
+    /// is a picture, so an empty full-size URL still shows the avatar. The card asks for the
+    /// size it draws at, the way every other avatar card in the app does.
+    /// </summary>
+    private static string AvatarPicture(Avatar? avatar) => !string.IsNullOrWhiteSpace(avatar?.ImageUrl)
+        ? avatar!.ImageUrl
+        : avatar?.ThumbnailImageUrl ?? string.Empty;
+
+    /// <summary>A world's picture, which keeps to its own thumbnail when the record has one.</summary>
+    private static string WorldPicture(VrcWorld? world) => !string.IsNullOrWhiteSpace(world?.ThumbnailImageUrl)
+        ? world!.ThumbnailImageUrl
+        : world?.ImageUrl ?? string.Empty;
 
     /// <summary>
     /// What this copy is, in one sentence a reader can act on. An impostor build never reaches
@@ -356,7 +373,7 @@ public static class CacheViewExporter
             AuthorId = world?.AuthorId ?? string.Empty,
             AuthorName = world?.AuthorName ?? string.Empty,
             ReleaseStatus = string.Empty,
-            ImageUrl = world?.ImageUrl ?? string.Empty,
+            ImageUrl = WorldPicture(world),
             Platform = info.Platform,
             FileBytes = info.FileBytes,
             DecodedBytes = info.DecodedBytes,

@@ -106,6 +106,73 @@ public class AvatarBundleSaveTests
         Assert.Contains("uploaded it", vm.BundleSaveStatus, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task ASaveDownloadsTheStandardBundleNotTheScannedCopy()
+    {
+        // A record can list the scan VRChat downloaded before the real upload, and a save that
+        // took the first one wrote a scan instead of the avatar.
+        var handler = new DownloadingHandler();
+        using var api = new VrcApiClient(null, handler);
+        var vm = new AvatarViewModel(api);
+        var card = new Avatar { Id = AvatarId, Name = "Standard Save", AuthorName = "Tester" };
+        card.UnityPackages.Add(new AvatarUnityPackage
+        {
+            Platform = VrcFileUpload.PcPlatform,
+            Variant = "security",
+            AssetUrl = "https://api.vrchat.cloud/api/1/file/file_scan_pc/1/variant/security"
+        });
+        card.UnityPackages.Add(new AvatarUnityPackage
+        {
+            Platform = VrcFileUpload.PcPlatform,
+            Variant = "standard",
+            AssetUrl = "https://api.vrchat.cloud/api/1/file/file_pc/3/file"
+        });
+        vm.SeedFavoritesForTests(new[] { card });
+
+        try
+        {
+            vm.SaveFavoriteBundleCommand.Execute(AvatarId);
+
+            for (var i = 0; i < 300 && vm.IsSavingBundle; i++)
+            {
+                await Task.Delay(10);
+            }
+
+            Assert.False(vm.IsSavingBundle);
+            Assert.Contains(handler.Paths, path =>
+                path.Contains("/file/file_pc/3", StringComparison.Ordinal));
+            Assert.DoesNotContain(handler.Paths, path =>
+                path.Contains("/file/file_scan_pc/", StringComparison.Ordinal));
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(AvatarBundleExport.FolderFor(AvatarBundleTarget.Favorites), true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A scratch folder that cannot be removed is not a test failure.
+            }
+        }
+    }
+
+    private sealed class DownloadingHandler : HttpMessageHandler
+    {
+        public List<string> Paths { get; } = new();
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            Paths.Add(request.RequestUri?.AbsolutePath ?? string.Empty);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(new byte[] { 1, 2, 3, 4 })
+            });
+        }
+    }
+
     private sealed class PublicAvatarHandler : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(
