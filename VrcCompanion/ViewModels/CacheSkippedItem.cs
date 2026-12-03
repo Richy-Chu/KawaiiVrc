@@ -1,3 +1,4 @@
+using VrcCompanion.Models;
 using VrcCompanion.Services;
 
 namespace VrcCompanion.ViewModels;

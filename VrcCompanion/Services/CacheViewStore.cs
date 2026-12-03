@@ -28,6 +28,7 @@ public static class CacheViewStore
     public const string JsonFolderName = "json";
     public const string AvatarFolderName = "vrca";
     public const string WorldFolderName = "vrcw";
+    public const string SkippedFileName = "skipped.json";
 
     private static readonly JsonSerializerOptions WriteOptions = new()
     {
@@ -201,6 +202,48 @@ public static class CacheViewStore
         var root = Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar) +
                    Path.DirectorySeparatorChar;
         return Path.GetFullPath(path).StartsWith(root, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Where the last scan's skipped list is kept, so the page opens with it.</summary>
+    public static string SkippedPath => Path.Combine(Root, SkippedFileName);
+
+    /// <summary>
+    /// Writes what the last scan refused. It is display-only, but keeping it means opening the
+    /// cache viewer shows the cache's stand-ins at once instead of reading every bundle again.
+    /// </summary>
+    public static void SaveSkipped(IReadOnlyList<CacheSkippedBuild> builds, int total)
+    {
+        EnsureFolders();
+        var snapshot = new CacheSkippedSnapshot
+        {
+            Total = total,
+            ScannedAt = DateTimeOffset.UtcNow,
+            Builds = builds.ToList()
+        };
+        var staging = SkippedPath + ".tmp";
+        File.WriteAllText(staging, JsonSerializer.Serialize(snapshot, WriteOptions));
+        File.Move(staging, SkippedPath, overwrite: true);
+    }
+
+    /// <summary>The last scan's skipped list; null when there has not been one, or it cannot be read.</summary>
+    public static CacheSkippedSnapshot? LoadSkipped()
+    {
+        if (!File.Exists(SkippedPath))
+        {
+            return null;
+        }
+
+        try
+        {
+            var snapshot = JsonSerializer.Deserialize<CacheSkippedSnapshot>(
+                File.ReadAllText(SkippedPath), ReadOptions);
+            return snapshot is null || snapshot.Builds.Count == 0 ? null : snapshot;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException
+                                       or ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
     }
 
     /// <summary>One exported build: the same avatar may be here twice, once per platform.</summary>

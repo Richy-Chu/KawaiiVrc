@@ -75,3 +75,53 @@ public sealed class CacheViewEntry
     [JsonIgnore]
     public bool IsWorld => string.Equals(Kind, "world", StringComparison.Ordinal);
 }
+
+/// <summary>
+/// One build the scan refused to copy, kept so the page can show what the cache holds without
+/// anything of it landing in the folder. Every field is what "skipped.json" holds.
+/// </summary>
+public sealed class CacheSkippedBuild
+{
+    [JsonPropertyName("id")]
+    public string Id { get; set; } = string.Empty;
+
+    [JsonPropertyName("kind")]
+    public string Kind { get; set; } = "avatar";
+
+    [JsonPropertyName("name")]
+    public string Name { get; set; } = string.Empty;
+
+    [JsonPropertyName("authorName")]
+    public string AuthorName { get; set; } = string.Empty;
+
+    [JsonPropertyName("imageUrl")]
+    public string ImageUrl { get; set; } = string.Empty;
+
+    /// <summary>"PC" or "Quest", read from the bundle's own target platform.</summary>
+    [JsonPropertyName("platform")]
+    public string Platform { get; set; } = string.Empty;
+
+    /// <summary>The build the bundle was made with, from its SerializedFile header.</summary>
+    [JsonPropertyName("unityVersion")]
+    public string UnityVersion { get; set; } = string.Empty;
+
+    [JsonPropertyName("fileBytes")]
+    public long FileBytes { get; set; }
+}
+
+/// <summary>
+/// The last scan's skipped list, written beside the exports so opening the cache viewer shows
+/// the cache's stand-ins without reading a thousand bundle headers again.
+/// </summary>
+public sealed class CacheSkippedSnapshot
+{
+    [JsonPropertyName("scannedAt")]
+    public DateTimeOffset ScannedAt { get; set; }
+
+    /// <summary>How many distinct impostor builds the scan saw: the list itself is a window on them.</summary>
+    [JsonPropertyName("total")]
+    public int Total { get; set; }
+
+    [JsonPropertyName("builds")]
+    public List<CacheSkippedBuild> Builds { get; set; } = new();
+}

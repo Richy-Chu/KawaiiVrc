@@ -9,17 +9,6 @@ using VrcCompanion.Models;
 
 namespace VrcCompanion.Services;
 
-/// <summary>A build the scan refused, kept only so the page can show what the cache holds.</summary>
-public sealed record CacheSkippedBuild(
-    string Id,
-    string Kind,
-    string Name,
-    string AuthorName,
-    string ImageUrl,
-    string Platform,
-    string UnityVersion,
-    long FileBytes);
-
 /// <summary>What one scan of the cache did, in the words the page shows.</summary>
 public sealed record CacheExportResult(
     int Bundles,
@@ -186,6 +175,9 @@ public static class CacheViewExporter
                   $"{encrypted} GCM-encrypted bundle(s) cannot be opened offline."
                 : $"No uploadable avatar or world bundle is in the cache. {skippedText}{removedText}" +
                   $"{encrypted} bundle(s) are GCM-encrypted and cannot be opened offline, and {others} cached file(s) are not one.";
+        // The skipped list is written beside the exports so opening the page shows it without
+        // reading the cache again; the folder still holds only uploadable bundles.
+        CacheViewStore.SaveSkipped(skipped, impostorBuilds.Count);
         return new CacheExportResult(probes.Count, encrypted, others, entries.Count, entries, skipped, message);
     }
 
@@ -229,15 +221,17 @@ public static class CacheViewExporter
                 // A row with no record still names its id, build and size.
             }
 
-            shown.Add(new CacheSkippedBuild(
-                id,
-                info.IsWorld ? "world" : "avatar",
-                name,
-                author,
-                picture,
-                info.Platform,
-                info.BuildUnityVersion.Length > 0 ? info.BuildUnityVersion : info.UnityVersion,
-                info.FileBytes));
+            shown.Add(new CacheSkippedBuild
+            {
+                Id = id,
+                Kind = info.IsWorld ? "world" : "avatar",
+                Name = name,
+                AuthorName = author,
+                ImageUrl = picture,
+                Platform = info.Platform,
+                UnityVersion = info.BuildUnityVersion.Length > 0 ? info.BuildUnityVersion : info.UnityVersion,
+                FileBytes = info.FileBytes
+            });
         }
 
         return shown;

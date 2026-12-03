@@ -279,6 +279,44 @@ public sealed class CacheViewerTests : IDisposable
     }
 
     [Fact]
+    public async Task TheSkippedListIsStillThereWhenThePageIsOpenedAgain()
+    {
+        WriteBundle(
+            Path.Combine(_directory, "Cache-WindowsPlayer", "keep", "0", "__data"),
+            AvatarId, platform: 19, encrypted: false);
+        WriteBundle(
+            Path.Combine(_directory, "Cache-WindowsPlayer", "stand-in", "0", "__data"),
+            QuestAvatarId, platform: 19, encrypted: false, impostor: true);
+
+        var first = new CacheViewerViewModel();
+        await first.ScanAsync();
+        Assert.Equal(QuestAvatarId, Assert.Single(first.Skipped).Build.Id);
+        Assert.Contains("1 of 1 impostor build(s)", first.SkippedHeader, StringComparison.Ordinal);
+        Assert.Contains("(scanned ", first.SkippedHeader, StringComparison.Ordinal);
+        var header = first.SkippedHeader;
+
+        // Leaving the section drops the rows, as it always does.
+        first.ReleaseData();
+        Assert.False(first.HasSkipped);
+
+        // Opening it again reads the last scan's list off disk: no scan, no cache read, same strip.
+        var second = new CacheViewerViewModel();
+        await second.EnsureLoadedAsync();
+        Assert.True(second.HasSkipped);
+        Assert.Equal(QuestAvatarId, Assert.Single(second.Skipped).Build.Id);
+        Assert.Equal(header, second.SkippedHeader);
+    }
+
+    [Fact]
+    public void ASkippedFileThatCannotBeReadIsJustAnEmptyStrip()
+    {
+        CacheViewStore.EnsureFolders();
+        File.WriteAllText(CacheViewStore.SkippedPath, "{ this is not json");
+
+        Assert.Null(CacheViewStore.LoadSkipped());
+    }
+
+    [Fact]
     public void ACopyAnOlderScanLeftCannotStandInForTheOtherPlatform()
     {
         var path = Path.Combine(_directory, "cache", "i", "0", "__data");

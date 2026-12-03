@@ -24,6 +24,7 @@ public sealed class CacheViewerViewModel : ViewModelBase
     private bool _loaded;
     private bool _isBusy;
     private int _skippedInCache;
+    private DateTimeOffset _scannedAt;
     private string _statusText = "Press \u201CScan the cache\u201D to read VRChat's bundle cache.";
     private string _summaryText = "Nothing has been copied out yet.";
 
@@ -55,8 +56,9 @@ public sealed class CacheViewerViewModel : ViewModelBase
     /// <summary>How much of the cache this list is a window on, said in one line.</summary>
     public string SkippedHeader => Skipped.Count == 0
         ? string.Empty
-        : $"Skipped, not copied: {Skipped.Count} of {_skippedInCache} impostor build(s) in the cache. " +
-          "These are the stand-ins VRChat draws for distant players, so nothing of theirs was written to the folder.";
+        : $"Skipped, not copied: {Skipped.Count} of {_skippedInCache} impostor build(s) in the cache" +
+          (_scannedAt == default ? string.Empty : $" (scanned {_scannedAt.ToLocalTime():d MMM HH:mm})") +
+          ". These are the stand-ins VRChat draws for distant players, so nothing of theirs was written to the folder.";
 
     public AsyncRelayCommand ScanCommand { get; }
 
@@ -142,15 +144,6 @@ public sealed class CacheViewerViewModel : ViewModelBase
                 .RunAsync(AvatarLookup, WorldLookup, progress, CancellationToken.None)
                 .ConfigureAwait(true);
             await LoadAsync(force: true).ConfigureAwait(true);
-            _skippedInCache = result.Skipped.Count;
-            Skipped.Clear();
-            foreach (var build in result.Skipped)
-            {
-                Skipped.Add(new CacheSkippedItem(build));
-            }
-
-            OnPropertyChanged(nameof(HasSkipped));
-            OnPropertyChanged(nameof(SkippedHeader));
             StatusText = result.Message;
         }
         catch (OperationCanceledException)
@@ -175,6 +168,7 @@ public sealed class CacheViewerViewModel : ViewModelBase
         }
 
         var entries = await Task.Run(CacheViewStore.Load).ConfigureAwait(true);
+        var snapshot = await Task.Run(CacheViewStore.LoadSkipped).ConfigureAwait(true);
         _all.Clear();
         foreach (var entry in entries)
         {
@@ -188,6 +182,23 @@ public sealed class CacheViewerViewModel : ViewModelBase
             _all.Add(new CacheViewItem(entry));
         }
 
+        // The last scan's list is kept on disk, so this page opens with the cache's stand-ins
+        // showing rather than with an empty strip until the next scan.
+        Skipped.Clear();
+        _skippedInCache = 0;
+        _scannedAt = default;
+        if (snapshot is not null)
+        {
+            _skippedInCache = snapshot.Total;
+            _scannedAt = snapshot.ScannedAt;
+            foreach (var build in snapshot.Builds)
+            {
+                Skipped.Add(new CacheSkippedItem(build));
+            }
+        }
+
+        OnPropertyChanged(nameof(HasSkipped));
+        OnPropertyChanged(nameof(SkippedHeader));
         Page.SetSource(_all, resetPage: true);
         _loaded = true;
         SummaryText = _all.Count == 0
