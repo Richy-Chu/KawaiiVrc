@@ -46,6 +46,19 @@ public sealed record AvatarBundleInspection(
     /// uploaded bundle, so it cannot stand in for one.
     /// </summary>
     public bool IsImpostor { get; init; }
+
+    /// <summary>The UnityFS container version from the header: 6, 7 or 8 today.</summary>
+    public int BundleVersion { get; init; }
+
+    /// <summary>
+    /// The header's second string, which names the build that wrote the archive
+    /// ("6000.0.67f1-DWR" for a cached bundle). The bundle's own metadata cannot be read, but
+    /// this line is in the clear and still says what produced the file.
+    /// </summary>
+    public string Revision { get; init; } = string.Empty;
+
+    /// <summary>The size the header claims for the whole archive.</summary>
+    public long StatedBytes { get; init; }
 }
 
 /// <summary>
@@ -189,8 +202,8 @@ public static class AvatarBundleReader
         }
 
         var unityVersion = ReadText(stream);
-        _ = ReadText(stream);   // the revision, not needed
-        _ = ReadInt64(stream);  // total size, the file's own length is used instead
+        var revision = ReadText(stream);
+        var statedBytes = ReadInt64(stream);   // the header's own total; the file's length is used instead
         var compressedInfo = ReadInt32(stream);
         var uncompressedInfo = ReadInt32(stream);
         var flags = ReadInt32(stream);
@@ -201,7 +214,12 @@ public static class AvatarBundleReader
             return new AvatarBundleInspection(path, fileBytes, 0, null, null, string.Empty,
                 unityVersion, string.Empty,
                 "encrypted (GCM): VRChat issues this file's key from its own servers, so it cannot be opened offline",
-                written);
+                written)
+            {
+                BundleVersion = version,
+                Revision = revision,
+                StatedBytes = statedBytes
+            };
         }
 
         if (compressedInfo is <= 0 or > MaxTableBytes || uncompressedInfo is <= 0 or > MaxTableBytes)
@@ -309,7 +327,10 @@ public static class AvatarBundleReader
         return new AvatarBundleInspection(path, fileBytes, decoded.Length, avatarId, worldId, platform,
             unityVersion, buildVersion, note, written)
         {
-            IsImpostor = decoded.AsSpan().IndexOf(ImpostorMarker) >= 0
+            IsImpostor = decoded.AsSpan().IndexOf(ImpostorMarker) >= 0,
+            BundleVersion = version,
+            Revision = revision,
+            StatedBytes = statedBytes
         };
     }
 

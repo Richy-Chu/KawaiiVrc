@@ -29,6 +29,7 @@ public static class CacheViewStore
     public const string AvatarFolderName = "vrca";
     public const string WorldFolderName = "vrcw";
     public const string SkippedFileName = "skipped.json";
+    public const string LockedFileName = "locked.json";
 
     private static readonly JsonSerializerOptions WriteOptions = new()
     {
@@ -207,37 +208,52 @@ public static class CacheViewStore
     /// <summary>Where the last scan's skipped list is kept, so the page opens with it.</summary>
     public static string SkippedPath => Path.Combine(Root, SkippedFileName);
 
+    /// <summary>Where the last scan's encrypted files are kept, for the same reason.</summary>
+    public static string LockedPath => Path.Combine(Root, LockedFileName);
+
     /// <summary>
     /// Writes what the last scan refused. It is display-only, but keeping it means opening the
     /// cache viewer shows the cache's stand-ins at once instead of reading every bundle again.
     /// </summary>
     public static void SaveSkipped(IReadOnlyList<CacheSkippedBuild> builds, int total)
-    {
-        EnsureFolders();
-        var snapshot = new CacheSkippedSnapshot
+        => WriteSnapshot(SkippedPath, new CacheSkippedSnapshot
         {
             Total = total,
             ScannedAt = DateTimeOffset.UtcNow,
             Builds = builds.ToList()
-        };
-        var staging = SkippedPath + ".tmp";
-        File.WriteAllText(staging, JsonSerializer.Serialize(snapshot, WriteOptions));
-        File.Move(staging, SkippedPath, overwrite: true);
-    }
+        });
 
     /// <summary>The last scan's skipped list; null when there has not been one, or it cannot be read.</summary>
     public static CacheSkippedSnapshot? LoadSkipped()
+        => LoadSnapshot<CacheSkippedSnapshot>(SkippedPath, snapshot => snapshot.Builds.Count > 0);
+
+    /// <summary>The encrypted files the last scan saw: sizes, times and clear header fields.</summary>
+    public static void SaveLocked(CacheLockedSnapshot snapshot) => WriteSnapshot(LockedPath, snapshot);
+
+    /// <summary>The last scan's encrypted list; null when there has not been one, or it cannot be read.</summary>
+    public static CacheLockedSnapshot? LoadLocked()
+        => LoadSnapshot<CacheLockedSnapshot>(LockedPath, snapshot => snapshot.Builds.Count > 0);
+
+    private static void WriteSnapshot<T>(string path, T snapshot)
     {
-        if (!File.Exists(SkippedPath))
+        EnsureFolders();
+        var staging = path + ".tmp";
+        File.WriteAllText(staging, JsonSerializer.Serialize(snapshot, WriteOptions));
+        File.Move(staging, path, overwrite: true);
+    }
+
+    private static T? LoadSnapshot<T>(string path, Func<T, bool> keep)
+        where T : class
+    {
+        if (!File.Exists(path))
         {
             return null;
         }
 
         try
         {
-            var snapshot = JsonSerializer.Deserialize<CacheSkippedSnapshot>(
-                File.ReadAllText(SkippedPath), ReadOptions);
-            return snapshot is null || snapshot.Builds.Count == 0 ? null : snapshot;
+            var snapshot = JsonSerializer.Deserialize<T>(File.ReadAllText(path), ReadOptions);
+            return snapshot is null || !keep(snapshot) ? null : snapshot;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException
                                        or ArgumentException or NotSupportedException)

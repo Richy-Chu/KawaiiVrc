@@ -110,6 +110,45 @@ public sealed class CacheSkippedBuild
 }
 
 /// <summary>
+/// One cache file whose blocks are GCM ciphertext. Nothing inside it can be read, so this is
+/// what the file itself still says: its size, when it was written, and the header fields that
+/// are in the clear. It is listed, never copied.
+/// </summary>
+public sealed class CacheLockedBundle
+{
+    /// <summary>The cache file, so the page can open Explorer on the thing being described.</summary>
+    [JsonPropertyName("path")]
+    public string Path { get; set; } = string.Empty;
+
+    /// <summary>The cache's own folder name for it, which is all VRChat names an encrypted file.</summary>
+    [JsonPropertyName("folder")]
+    public string Folder { get; set; } = string.Empty;
+
+    [JsonPropertyName("fileBytes")]
+    public long FileBytes { get; set; }
+
+    /// <summary>When VRChat wrote the file: the moment the client downloaded that avatar or world.</summary>
+    [JsonPropertyName("writtenUtc")]
+    public DateTimeOffset WrittenUtc { get; set; }
+
+    /// <summary>The header's first string, the player version line ("5.x.x" in VRChat's cache).</summary>
+    [JsonPropertyName("unityVersion")]
+    public string UnityVersion { get; set; } = string.Empty;
+
+    /// <summary>The header's second string, the build that wrote the archive.</summary>
+    [JsonPropertyName("revision")]
+    public string Revision { get; set; } = string.Empty;
+
+    /// <summary>The UnityFS container version from the header.</summary>
+    [JsonPropertyName("bundleVersion")]
+    public int BundleVersion { get; set; }
+
+    /// <summary>The size the header claims for the whole archive.</summary>
+    [JsonPropertyName("statedBytes")]
+    public long StatedBytes { get; set; }
+}
+
+/// <summary>
 /// The last scan's skipped list, written beside the exports so opening the cache viewer shows
 /// the cache's stand-ins without reading a thousand bundle headers again.
 /// </summary>
@@ -124,4 +163,25 @@ public sealed class CacheSkippedSnapshot
 
     [JsonPropertyName("builds")]
     public List<CacheSkippedBuild> Builds { get; set; } = new();
+}
+
+/// <summary>
+/// The last scan's encrypted files, kept for the same reason: the page shows them without
+/// reading the cache again, and nothing of them is ever written to the export folders.
+/// </summary>
+public sealed class CacheLockedSnapshot
+{
+    [JsonPropertyName("scannedAt")]
+    public DateTimeOffset ScannedAt { get; set; }
+
+    /// <summary>How many encrypted files the scan saw: the list itself is a window on them.</summary>
+    [JsonPropertyName("total")]
+    public int Total { get; set; }
+
+    /// <summary>Their combined size, which is most of a cache.</summary>
+    [JsonPropertyName("totalBytes")]
+    public long TotalBytes { get; set; }
+
+    [JsonPropertyName("builds")]
+    public List<CacheLockedBundle> Builds { get; set; } = new();
 }

@@ -37,6 +37,9 @@ public static class CacheViewExporter
     /// <summary>How many skipped builds the page lists: it is there to be read at a glance.</summary>
     public const int MaxSkippedListed = 12;
 
+    /// <summary>How many encrypted files the page lists, newest first.</summary>
+    public const int MaxLockedListed = 12;
+
     /// <summary>VRChat's bundle cache; a test points this at a scratch folder.</summary>
     public static string CacheRoot { get; set; } = DefaultCacheRoot;
 
@@ -95,6 +98,32 @@ public static class CacheViewExporter
             .ToList();
         var skipped = await SkippedAsync(
             impostorBuilds.Take(MaxSkippedListed), avatarLookup, worldLookup, token).ConfigureAwait(false);
+
+        // The encrypted files cannot be opened, but the file itself still says when VRChat wrote
+        // it, how big it is and what produced it, which is what proves a bundle just switched
+        // into is in the cache. Nothing of this is ever copied into the export folders.
+        var lockedFiles = probes.Where(info => info.IsEncrypted).ToList();
+        CacheViewStore.SaveLocked(new CacheLockedSnapshot
+        {
+            ScannedAt = DateTimeOffset.UtcNow,
+            Total = lockedFiles.Count,
+            TotalBytes = lockedFiles.Sum(info => info.FileBytes),
+            Builds = lockedFiles
+                .OrderByDescending(info => info.WrittenUtc)
+                .Take(MaxLockedListed)
+                .Select(info => new CacheLockedBundle
+                {
+                    Path = info.Path,
+                    Folder = CacheFolderOf(info.Path),
+                    FileBytes = info.FileBytes,
+                    WrittenUtc = info.WrittenUtc,
+                    UnityVersion = info.UnityVersion,
+                    Revision = info.Revision,
+                    BundleVersion = info.BundleVersion,
+                    StatedBytes = info.StatedBytes
+                })
+                .ToList()
+        });
 
         // A scan picks up where the last one stopped. Without this, every scan took the newest
         // eighty again and the rest of the cache was never reached.
@@ -235,6 +264,13 @@ public static class CacheViewExporter
         }
 
         return shown;
+    }
+
+    /// <summary>The cache's own folder name for a file: the level above its "__data" name.</summary>
+    private static string CacheFolderOf(string path)
+    {
+        var folder = Path.GetDirectoryName(path);
+        return folder is null ? string.Empty : Path.GetFileName(Path.GetDirectoryName(folder)) ?? string.Empty;
     }
 
     private static string KeyOf(AvatarBundleInspection info)

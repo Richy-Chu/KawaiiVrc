@@ -206,10 +206,72 @@
                 </StackPanel>
             </Border>
         </DataTemplate>
+        <!-- One encrypted cache file: no picture, because the avatar is inside the ciphertext. -->
+        <DataTemplate x:Key="CacheLockedCard">
+            <Border Width="210"
+                    Margin="0,0,8,0"
+                    Padding="10"
+                    Background="{StaticResource InputBrush}"
+                    CornerRadius="8">
+                <StackPanel>
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="&#xE72E;"
+                                   FontFamily="Segoe MDL2 Assets"
+                                   FontSize="11"
+                                   Foreground="{StaticResource RedBrush}"
+                                   VerticalAlignment="Center"
+                                   Margin="0,0,6,0" />
+                        <TextBlock Text="{Binding SizeText}"
+                                   FontSize="15"
+                                   FontWeight="SemiBold"
+                                   Foreground="{StaticResource TextBrush}"
+                                   VerticalAlignment="Center" />
+                    </StackPanel>
+                    <TextBlock Text="{Binding WhenText}"
+                               Style="{StaticResource MutedText}"
+                               FontSize="9.5"
+                               Margin="0,4,0,0" />
+                    <TextBlock Text="{Binding HeaderText}"
+                               Style="{StaticResource MutedText}"
+                               FontSize="9"
+                               TextWrapping="Wrap"
+                               TextTrimming="CharacterEllipsis"
+                               MaxHeight="28"
+                               Margin="0,3,0,0" />
+                    <StackPanel Orientation="Horizontal" Margin="0,5,0,0">
+                        <Border Background="{StaticResource AccentSoftBrush}" CornerRadius="5" Padding="5,1" Margin="0,0,4,0">
+                            <TextBlock Text="{Binding KindText}"
+                                       Style="{StaticResource MutedText}"
+                                       FontSize="8.5" />
+                        </Border>
+                        <TextBlock Text="{Binding FolderText}"
+                                   Style="{StaticResource MutedText}"
+                                   FontSize="8.5"
+                                   Foreground="{StaticResource DimBrush}"
+                                   TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                    <TextBlock Text="{Binding NoteText}"
+                               Style="{StaticResource MutedText}"
+                               FontSize="8.5"
+                               Foreground="{StaticResource RedBrush}"
+                               TextWrapping="Wrap"
+                               Margin="0,5,0,0" />
+                    <Button Content="Show in Explorer"
+                            Style="{StaticResource SmallButton}"
+                            Command="{Binding DataContext.ShowLockedCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                            CommandParameter="{Binding}"
+                            Padding="8,3"
+                            FontSize="9"
+                            HorizontalAlignment="Stretch"
+                            Margin="0,6,0,0" />
+                </StackPanel>
+            </Border>
+        </DataTemplate>
     </UserControl.Resources>
 
     <Grid Margin="28,22,28,18">
         <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -315,8 +377,37 @@
             </StackPanel>
         </Border>
 
+        <!-- What is in the cache but encrypted: counted, labelled, never copied -->
+        <Border Grid.Row="3"
+                Background="{StaticResource InputBrush}"
+                BorderBrush="{StaticResource BorderBrush}"
+                BorderThickness="1"
+                CornerRadius="10"
+                Padding="12,10"
+                Margin="0,0,0,10"
+                Visibility="{Binding HasLocked, Converter={StaticResource BoolToVis}}">
+            <StackPanel>
+                <TextBlock Text="{Binding LockedHeader}"
+                           Style="{StaticResource MutedText}"
+                           FontSize="10.5"
+                           TextWrapping="Wrap" />
+                <ScrollViewer HorizontalScrollBarVisibility="Auto"
+                              VerticalScrollBarVisibility="Disabled"
+                              Margin="0,8,0,0">
+                    <ItemsControl ItemsSource="{Binding Locked}"
+                                  ItemTemplate="{StaticResource CacheLockedCard}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <StackPanel Orientation="Horizontal" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                    </ItemsControl>
+                </ScrollViewer>
+            </StackPanel>
+        </Border>
+
         <!-- The page of cards -->
-        <ScrollViewer Grid.Row="3"
+        <ScrollViewer Grid.Row="4"
                       VerticalScrollBarVisibility="Auto"
                       HorizontalScrollBarVisibility="Disabled"
                       Padding="0,0,4,0">
@@ -350,11 +441,11 @@
         </ScrollViewer>
 
         <!-- Previous / page / Next; the pager puts the page back at its top -->
-        <controls:ListPager Grid.Row="4"
+        <controls:ListPager Grid.Row="5"
                             DataContext="{Binding Page}"
                             Visibility="{Binding HasPages, Converter={StaticResource BoolToVis}}" />
 
-        <TextBlock Grid.Row="5"
+        <TextBlock Grid.Row="6"
                    Text="{Binding StatusText}"
                    Style="{StaticResource MutedText}"
                    FontSize="10"

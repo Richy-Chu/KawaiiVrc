@@ -308,6 +308,62 @@ public sealed class CacheViewerTests : IDisposable
     }
 
     [Fact]
+    public async Task AnEncryptedFileIsListedWithItsSizeTimeAndHeaderAndNeverCopied()
+    {
+        var path = Path.Combine(
+            _directory, "Cache-WindowsPlayer", "3A1965BEB81BACE1",
+            "00000000000000000000000001000000", "__data");
+        WriteBundle(path, QuestAvatarId, platform: 19, encrypted: true);
+
+        var result = await CacheViewExporter.RunAsync(null, null);
+        Assert.Equal(0, result.Files);
+
+        var locked = CacheViewStore.LoadLocked();
+        Assert.NotNull(locked);
+        Assert.Equal(1, locked!.Total);
+        Assert.Equal(new FileInfo(path).Length, locked.TotalBytes);
+
+        var entry = Assert.Single(locked.Builds);
+        Assert.Equal(path, entry.Path);
+        Assert.Equal("3A1965BEB81BACE1", entry.Folder);
+        Assert.True(entry.FileBytes > 0);
+        Assert.NotEqual(default, entry.WrittenUtc);
+        Assert.Equal("2022.3.22f1", entry.UnityVersion);
+        Assert.Equal("0", entry.Revision);
+        Assert.Equal(6, entry.BundleVersion);
+
+        // Nothing of it reaches the folders that hold uploadable bundles.
+        Assert.Empty(Directory.GetFiles(CacheViewStore.AvatarFolder));
+        Assert.Empty(Directory.GetFiles(CacheViewStore.WorldFolder));
+
+        // The page shows it as its own group, and keeps showing it after a reopen.
+        var page = new CacheViewerViewModel();
+        await page.EnsureLoadedAsync();
+        Assert.True(page.HasLocked);
+        var item = Assert.Single(page.Locked);
+        Assert.EndsWith("MB", item.SizeText, StringComparison.Ordinal);
+        Assert.Contains("2022.3.22f1", item.HeaderText, StringComparison.Ordinal);
+        Assert.Equal("GCM v6", item.KindText);
+        Assert.Equal("3A1965BEB81BACE1", item.FolderText);
+        Assert.Contains("1 of 1 file(s)", page.LockedHeader, StringComparison.Ordinal);
+
+        page.ReleaseData();
+        Assert.False(page.HasLocked);
+        var again = new CacheViewerViewModel();
+        await again.EnsureLoadedAsync();
+        Assert.Equal(path, Assert.Single(again.Locked).Path);
+    }
+
+    [Fact]
+    public void ALockedFileThatCannotBeReadIsJustNoGroup()
+    {
+        CacheViewStore.EnsureFolders();
+        File.WriteAllText(CacheViewStore.LockedPath, "] this is not json");
+
+        Assert.Null(CacheViewStore.LoadLocked());
+    }
+
+    [Fact]
     public void ASkippedFileThatCannotBeReadIsJustAnEmptyStrip()
     {
         CacheViewStore.EnsureFolders();

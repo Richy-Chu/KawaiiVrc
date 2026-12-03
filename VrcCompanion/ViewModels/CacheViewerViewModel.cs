@@ -25,6 +25,8 @@ public sealed class CacheViewerViewModel : ViewModelBase
     private bool _isBusy;
     private int _skippedInCache;
     private DateTimeOffset _scannedAt;
+    private int _lockedInCache;
+    private long _lockedBytes;
     private string _statusText = "Press \u201CScan the cache\u201D to read VRChat's bundle cache.";
     private string _summaryText = "Nothing has been copied out yet.";
 
@@ -40,6 +42,9 @@ public sealed class CacheViewerViewModel : ViewModelBase
         OpenJsonCommand = new RelayCommand<CacheViewItem>(
             item => Open(item.JsonPath),
             item => item is not null && File.Exists(item.JsonPath));
+        ShowLockedCommand = new RelayCommand<CacheLockedItem>(
+            item => Open(item.Path),
+            item => item is not null && File.Exists(item.Path));
     }
 
     /// <summary>The rows of the page on screen; the grid binds to this.</summary>
@@ -52,6 +57,18 @@ public sealed class CacheViewerViewModel : ViewModelBase
     public ObservableCollection<CacheSkippedItem> Skipped { get; } = new();
 
     public bool HasSkipped => Skipped.Count > 0;
+
+    /// <summary>The encrypted files the last scan saw: listed and counted, never copied.</summary>
+    public ObservableCollection<CacheLockedItem> Locked { get; } = new();
+
+    public bool HasLocked => Locked.Count > 0;
+
+    public string LockedHeader => Locked.Count == 0
+        ? string.Empty
+        : $"Encrypted, unreadable offline: {Locked.Count} of {_lockedInCache} file(s), " +
+          $"{_lockedBytes / (1024d * 1024d * 1024d):N1} GB of the cache. VRChat's client fetches each " +
+          "file's key from its servers, so nothing here can be opened - it is listed so you can see the " +
+          "bundle you just switched into is really there. None of it is copied.";
 
     /// <summary>How much of the cache this list is a window on, said in one line.</summary>
     public string SkippedHeader => Skipped.Count == 0
@@ -69,6 +86,9 @@ public sealed class CacheViewerViewModel : ViewModelBase
     public RelayCommand<CacheViewItem> OpenFileCommand { get; }
 
     public RelayCommand<CacheViewItem> OpenJsonCommand { get; }
+
+    /// <summary>Opens Explorer on an encrypted cache file, which is all that can be done with one.</summary>
+    public RelayCommand<CacheLockedItem> ShowLockedCommand { get; }
 
     /// <summary>Reads one avatar's record; set by the shell to the VRChat client.</summary>
     public Func<string, Task<Avatar?>>? AvatarLookup { get; set; }
@@ -169,6 +189,7 @@ public sealed class CacheViewerViewModel : ViewModelBase
 
         var entries = await Task.Run(CacheViewStore.Load).ConfigureAwait(true);
         var snapshot = await Task.Run(CacheViewStore.LoadSkipped).ConfigureAwait(true);
+        var locked = await Task.Run(CacheViewStore.LoadLocked).ConfigureAwait(true);
         _all.Clear();
         foreach (var entry in entries)
         {
@@ -197,8 +218,23 @@ public sealed class CacheViewerViewModel : ViewModelBase
             }
         }
 
+        Locked.Clear();
+        _lockedInCache = 0;
+        _lockedBytes = 0;
+        if (locked is not null)
+        {
+            _lockedInCache = locked.Total;
+            _lockedBytes = locked.TotalBytes;
+            foreach (var bundle in locked.Builds)
+            {
+                Locked.Add(new CacheLockedItem(bundle));
+            }
+        }
+
         OnPropertyChanged(nameof(HasSkipped));
         OnPropertyChanged(nameof(SkippedHeader));
+        OnPropertyChanged(nameof(HasLocked));
+        OnPropertyChanged(nameof(LockedHeader));
         Page.SetSource(_all, resetPage: true);
         _loaded = true;
         SummaryText = _all.Count == 0
@@ -214,11 +250,14 @@ public sealed class CacheViewerViewModel : ViewModelBase
         _all.Clear();
         Page.Clear();
         Skipped.Clear();
+        Locked.Clear();
         _loaded = false;
         OnPropertyChanged(nameof(Count));
         OnPropertyChanged(nameof(HasEntries));
         OnPropertyChanged(nameof(HasSkipped));
         OnPropertyChanged(nameof(SkippedHeader));
+        OnPropertyChanged(nameof(HasLocked));
+        OnPropertyChanged(nameof(LockedHeader));
     }
 
     private static void OpenFolder()
