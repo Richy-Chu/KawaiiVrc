@@ -145,8 +145,8 @@ public static class VrcFileUpload
 
     /// <summary>
     /// The bundles a save may download: a real PC or Quest upload that VRChat reported a file for,
-    /// standard before a security scan, with impostors and failed scans left out. One selector for
-    /// the card save and the backup, so both take the same file for a platform.
+    /// standard before a "security" scan, with impostors and failed scans left out. One selector
+    /// serves the card save and the backup, so both take the same file for a platform.
     /// </summary>
     public static IEnumerable<AvatarUnityPackage> DownloadableBundles(Avatar avatar) =>
         avatar.UnityPackages

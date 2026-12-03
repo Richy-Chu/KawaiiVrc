@@ -109,8 +109,9 @@ public class AvatarBundleSaveTests
     [Fact]
     public async Task ASaveDownloadsTheStandardBundleNotTheScannedCopy()
     {
-        // A record can list the scan VRChat downloaded before the real upload, and a save that
-        // took the first one wrote a scan instead of the avatar.
+        // The reader's own library lists the security scan of an upload, not its standard
+        // bundle, so a save that trusted the card wrote the scan. The fresh record is what
+        // names the standard file, and only that file is downloaded.
         var handler = new DownloadingHandler();
         using var api = new VrcApiClient(null, handler);
         var vm = new AvatarViewModel(api);
@@ -120,12 +121,6 @@ public class AvatarBundleSaveTests
             Platform = VrcFileUpload.PcPlatform,
             Variant = "security",
             AssetUrl = "https://api.vrchat.cloud/api/1/file/file_scan_pc/1/variant/security"
-        });
-        card.UnityPackages.Add(new AvatarUnityPackage
-        {
-            Platform = VrcFileUpload.PcPlatform,
-            Variant = "standard",
-            AssetUrl = "https://api.vrchat.cloud/api/1/file/file_pc/3/file"
         });
         vm.SeedFavoritesForTests(new[] { card });
 
@@ -139,6 +134,8 @@ public class AvatarBundleSaveTests
             }
 
             Assert.False(vm.IsSavingBundle);
+            Assert.Contains(handler.Paths, path =>
+                path.Contains("/avatars/", StringComparison.Ordinal));
             Assert.Contains(handler.Paths, path =>
                 path.Contains("/file/file_pc/3", StringComparison.Ordinal));
             Assert.DoesNotContain(handler.Paths, path =>
@@ -157,18 +154,87 @@ public class AvatarBundleSaveTests
         }
     }
 
+    [Fact]
+    public async Task ARecordWithOnlyAScanStillSavesItRatherThanNothing()
+    {
+        // With no standard bundle named, the scan is the only file VRChat offers for that
+        // avatar, so it is saved rather than the click doing nothing.
+        var handler = new DownloadingHandler(onlyScan: true);
+        using var api = new VrcApiClient(null, handler);
+        var vm = new AvatarViewModel(api);
+        var card = new Avatar { Id = AvatarId, Name = "Scan Only", AuthorName = "Tester" };
+        vm.SeedFavoritesForTests(new[] { card });
+
+        try
+        {
+            vm.SaveFavoriteBundleCommand.Execute(AvatarId);
+
+            for (var i = 0; i < 300 && vm.IsSavingBundle; i++)
+            {
+                await Task.Delay(10);
+            }
+
+            Assert.False(vm.IsSavingBundle);
+            Assert.Contains(handler.Paths, path =>
+                path.Contains("/file/file_scan_pc/", StringComparison.Ordinal));
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(AvatarBundleExport.FolderFor(AvatarBundleTarget.Favorites), true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A scratch folder that cannot be removed is not a test failure.
+            }
+        }
+    }
+
     private sealed class DownloadingHandler : HttpMessageHandler
     {
+        private readonly bool _onlyScan;
+
+        public DownloadingHandler(bool onlyScan = false) => _onlyScan = onlyScan;
+
         public List<string> Paths { get; } = new();
 
         protected override Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
-            Paths.Add(request.RequestUri?.AbsolutePath ?? string.Empty);
+            var path = request.RequestUri?.AbsolutePath ?? string.Empty;
+            Paths.Add(path);
+            if (!path.Contains("/avatars/", StringComparison.Ordinal))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent(new byte[] { 1, 2, 3, 4 })
+                });
+            }
+
+            // The fresh record lists both: the scan first, then the standard upload.
+            var scan = """
+                { "platform": "standalonewindows", "variant": "security",
+                  "assetUrl": "https://api.vrchat.cloud/api/1/file/file_scan_pc/1/variant/security" }
+                """;
+            var standard = """
+                , { "platform": "standalonewindows", "variant": "standard",
+                  "assetUrl": "https://api.vrchat.cloud/api/1/file/file_pc/3/file" }
+                """;
+            var json = $$"""
+                {
+                  "id": "{{AvatarId}}",
+                  "name": "Standard Save",
+                  "authorId": "usr_me",
+                  "authorName": "Tester",
+                  "releaseStatus": "private",
+                  "unityPackages": [ {{scan}}{{(_onlyScan ? string.Empty : standard)}} ]
+                }
+                """;
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new ByteArrayContent(new byte[] { 1, 2, 3, 4 })
+                Content = new StringContent(json, Encoding.UTF8, "application/json")
             });
         }
     }

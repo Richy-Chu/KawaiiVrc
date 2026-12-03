@@ -387,6 +387,11 @@ public sealed class CacheViewerViewModel : ViewModelBase
             if (kind == "avatar" && AvatarLookup is not null)
             {
                 var avatar = await AvatarLookup(id).ConfigureAwait(true);
+                if (avatar is null)
+                {
+                    entry.Note = MissingRecordNote(kind);
+                }
+
                 entry.Name = avatar?.DisplayName ?? string.Empty;
                 entry.AuthorName = avatar?.AuthorName ?? string.Empty;
                 entry.ReleaseStatus = avatar?.ReleaseStatus ?? string.Empty;
@@ -399,6 +404,11 @@ public sealed class CacheViewerViewModel : ViewModelBase
             else if (kind == "world" && WorldLookup is not null)
             {
                 var world = await WorldLookup(id).ConfigureAwait(true);
+                if (world is null)
+                {
+                    entry.Note = MissingRecordNote(kind);
+                }
+
                 entry.Name = world?.Name ?? string.Empty;
                 entry.AuthorName = world?.AuthorName ?? string.Empty;
                 entry.ImageUrl = !string.IsNullOrWhiteSpace(world?.ThumbnailImageUrl)
@@ -408,11 +418,26 @@ public sealed class CacheViewerViewModel : ViewModelBase
         }
         catch (Exception ex) when (ex is VrcApiException or HttpRequestException or OperationCanceledException)
         {
-            // A record that cannot be read leaves the file named from its id, as a scan does.
+            // A record that cannot be read leaves the file named from its id, and the card says
+            // why instead of showing an empty picture and an unreported author.
+            entry.Note = ex is VrcApiException { StatusCode: 404 }
+                ? MissingRecordNote(kind)
+                : $"VRChat could not be asked about this {(kind == "world" ? "world" : "avatar")} just " +
+                  "now, so its name and picture were not read. Scan again later to fill them in.";
         }
 
         return entry;
     }
+
+    /// <summary>
+    /// What a card says when its record is gone: the file is still here, and only VRChat's own
+    /// record could have named it, so the card explains the blank picture instead of hiding it.
+    /// </summary>
+    private static string MissingRecordNote(string kind) => kind == "world"
+        ? "VRChat no longer has this world's record, so its name and picture could not be read. " +
+          "The bundle itself is still here."
+        : "VRChat no longer has this avatar's record, so its name and picture could not be read. " +
+          "The bundle itself is still here.";
 
     /// <summary>Reads the cache, copies what it holds out, then shows the folder as it is now.</summary>
     public async Task ScanAsync()

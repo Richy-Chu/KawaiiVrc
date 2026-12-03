@@ -712,6 +712,37 @@ public sealed class CacheViewerTests : IDisposable
     }
 
     [Fact]
+    public async Task ARecordVrchatNoLongerHasSaysSoOnTheCard()
+    {
+        const string WorldId = "wrld_33333333-4444-5555-6666-777777777777";
+        var key = CacheBundleDecryptor.WorldKey(WorldId);
+        WriteBundle(
+            Path.Combine(_directory, "Cache-WindowsPlayer", "world-gone", "0", "__data"),
+            WorldId, platform: 19, encrypted: true, key: key);
+
+        await CacheViewExporter.RunAsync(null, null);
+
+        // The world was deleted on VRChat, so its record answers 404 and there is no picture
+        // to show. The card has to say that instead of leaving a blank image and no author.
+        var page = new CacheViewerViewModel
+        {
+            WorldLookup = _ => throw new VrcApiException(404, "World not found")
+        };
+
+        await page.EnsureLoadedAsync();
+        page.DecryptKey = WorldId;
+        await page.DecryptAsync(Assert.Single(page.Locked));
+
+        var entry = Assert.Single(CacheViewStore.Load());
+        Assert.Contains("no longer has this world's record", entry.Note, StringComparison.Ordinal);
+
+        var card = Assert.Single(page.Page.Items);
+        Assert.True(card.HasNote);
+        Assert.Contains("no longer has this world's record", card.NoteText, StringComparison.Ordinal);
+        Assert.False(card.HasPicture);
+    }
+
+    [Fact]
     public async Task AReadableBundleThatNamesNoAssetIsCountedAndNeverNamedAsAnAvatar()
     {
         // A world's bundle is a scene: it carries no prefab path, so there is no id to record.

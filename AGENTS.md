@@ -12,7 +12,7 @@ newer SDK may be the local default: to check SDK 8 compatibility, write a `globa
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.226**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.227**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -128,6 +128,33 @@ file inline and never freed it.
 
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
+
+### What 1.0.227 changed
+
+- **A bundle save reads the record again first.** The library list of one's own avatars is a
+  short shape: it names the **security** scan of each upload and not the standard bundle, so a
+  save that trusted the card downloaded the scan. `AvatarViewModel.SaveCardBundleAsync` now always
+  asks for `GetAvatarAsync(id, refresh: true)` (falling back to the card when the record cannot be
+  read) and picks from that, so the standard file is what lands. Measured live on `swee_uwu`
+  (`avtr_78bbca9f-…`): library `standalonewindows/security`, fresh record
+  `security, standard`, saved 101,019,952 B from `/file/file_pc/3`-style standard URL. Its
+  `AvatarBundleReader.Inspect` reports "no block of this bundle could be decoded" and no avatar
+  id, so the saved bytes are a UnityFS container this reader cannot name (it does not read the
+  saved id); that is a reader limitation, not the save choosing the wrong file.
+- **Saved bundles and their records go into per-account folders.** `Services/UploadedAvatarStore`
+  owns `uploaded avatar\vrca\<account>\<name> (PC) - <account>.vrca` and
+  `uploaded avatar\json\<account>\<same name>.json` (indented, `id/kind/name/authorName/`
+  `releaseStatus/platform/file`), so a second account's uploads sit in their own folders instead
+  of mixing. The account is the signed-in display name, `account` when signed out. The backup
+  index (`avatar-backups`) and the cache view folders are untouched.
+- **A cache view card says when its record can no longer be read.** `CacheViewerViewModel.EntryForAsync`
+  sets `entry.Note` on failure: a 404 says VRChat no longer has that world's or avatar's record,
+  any other error says it could not be asked just now, instead of the card showing a blank
+  picture with no explanation. Worlds otherwise behave exactly as in 1.0.226.
+- **Tests:** `ASaveDownloadsTheStandardBundleNotTheScannedCopy` and
+  `ARecordWithOnlyAScanStillSavesItRatherThanNothing` (`AvatarBundleSaveTests`),
+  `ASavedBundleKeepsItsRecordInTheJsonFolderUnderTheSameAccount` (`AvatarBundleRestoreTests`),
+  `ARecordVrchatNoLongerHasSaysSoOnTheCard` (`CacheViewerTests`).
 
 ### What 1.0.226 changed
 

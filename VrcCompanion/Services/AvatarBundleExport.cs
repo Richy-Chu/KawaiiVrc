@@ -3,7 +3,7 @@ using System.IO;
 
 namespace VrcCompanion.Services;
 
-/// <summary>Which of the two export folders a bundle is saved in.</summary>
+/// <summary>Which of the two pages a bundle is saved from.</summary>
 public enum AvatarBundleTarget
 {
     Favorites,
@@ -12,42 +12,27 @@ public enum AvatarBundleTarget
 
 /// <summary>
 /// Saves one avatar's bundle straight from its card, without making a backup entry.
-/// Favourites and search results each get their own folder ("Favorites Bundle" and
-/// "Avatar Search Bundle") and the readable name the upload backup already uses -
-/// "Neko (PC) - Author.vrca" - so the files can be found and restored without the app.
+///
+/// Both pages save into the same place, the way the backup names its files:
+/// "uploaded avatar\vrca\&lt;account&gt;\Neko (PC) - Author.vrca", with the record beside it in
+/// "uploaded avatar\json\&lt;account&gt;\Neko (PC) - Author.json". The account is the one signed in,
+/// so a second account on this PC keeps its own copies.
 /// </summary>
 public static class AvatarBundleExport
 {
-    public const string FavoritesFolderName = "Favorites Bundle";
-    public const string SearchFolderName = "Avatar Search Bundle";
-
-    public static string FolderFor(AvatarBundleTarget target)
-        => UserDataPaths.Combine(target == AvatarBundleTarget.Favorites
-            ? FavoritesFolderName
-            : SearchFolderName);
+    public static string FolderFor(AvatarBundleTarget target, string? accountName = null)
+        => UploadedAvatarStore.BundleFolder(accountName);
 
     /// <summary>The folder's own name, for the status line.</summary>
     public static string TargetName(AvatarBundleTarget target)
-        => target == AvatarBundleTarget.Favorites ? FavoritesFolderName : SearchFolderName;
+        => Path.Combine(UploadedAvatarStore.RootFolderName, UploadedAvatarStore.BundleFolderName);
 
     /// <summary>
-    /// Makes both folders up front, so they are where the reader expects them even before the
+    /// Makes the folders up front, so they are where the reader expects them even before the
     /// first card is saved.
     /// </summary>
-    public static void EnsureFolders()
-    {
-        foreach (var target in new[] { AvatarBundleTarget.Favorites, AvatarBundleTarget.AvatarSearch })
-        {
-            try
-            {
-                Directory.CreateDirectory(FolderFor(target));
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // A folder that cannot be made now is reported when a bundle is saved.
-            }
-        }
-    }
+    public static void EnsureFolders(string? accountName = null)
+        => UploadedAvatarStore.EnsureFolders(accountName);
 
     /// <summary>
     /// The file one bundle is saved in. A file already made from this avatar is reused (and
@@ -59,9 +44,10 @@ public static class AvatarBundleExport
         string avatarId,
         string avatarName,
         string authorName,
-        string platform)
+        string platform,
+        string? accountName = null)
     {
-        var folder = FolderFor(target);
+        var folder = FolderFor(target, accountName);
         var stem = AvatarBackupService.FileNamePart(avatarName);
         if (stem.Length == 0)
         {

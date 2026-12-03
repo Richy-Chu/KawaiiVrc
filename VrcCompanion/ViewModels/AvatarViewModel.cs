@@ -170,7 +170,7 @@ public sealed class AvatarViewModel : ViewModelBase
         SetProviderSelection(true);
 
         // The two export folders exist before the first save, so they are where the buttons say.
-        AvatarBundleExport.EnsureFolders();
+        AvatarBundleExport.EnsureFolders(_api.CurrentUser?.DisplayName);
 
         LoadLocalFavorites();
     }
@@ -4156,7 +4156,9 @@ public sealed class AvatarViewModel : ViewModelBase
             return;
         }
 
-        var folderName = AvatarBundleExport.TargetName(target);
+        // Every save goes under the account that makes it, in "uploaded avatar\vrca\<account>".
+        var accountName = _api.CurrentUser?.DisplayName;
+        var folderName = UploadedAvatarStore.FolderText(accountName);
         IsSavingBundle = true;
         BundleSaveStatus = "Looking up this avatar's bundle…";
 
@@ -4170,16 +4172,12 @@ public sealed class AvatarViewModel : ViewModelBase
 
         try
         {
-            var avatar = card;
+            // The record is always read fresh: a card from the library or an index can carry a
+            // short list - the reader's own library lists the security scan of an upload, and a
+            // community index lists no bundles at all - while the saved file has to be the
+            // standard upload, which only the fresh record names.
+            var avatar = await _api.GetAvatarAsync(avatarId, refresh: true).ConfigureAwait(true) ?? card;
             var packages = avatar is null ? new List<AvatarUnityPackage>() : BundlesOf(avatar).ToList();
-
-            // A card built from a community index has no bundles; the record read is what
-            // carries them, so it is taken fresh instead of from the lookup cache.
-            if (packages.Count == 0)
-            {
-                avatar = await _api.GetAvatarAsync(avatarId, refresh: true).ConfigureAwait(true);
-                packages = avatar is null ? new List<AvatarUnityPackage>() : BundlesOf(avatar).ToList();
-            }
 
             if (avatar is null)
             {
@@ -4211,7 +4209,7 @@ public sealed class AvatarViewModel : ViewModelBase
                 return;
             }
 
-            Directory.CreateDirectory(AvatarBundleExport.FolderFor(target));
+            UploadedAvatarStore.EnsureFolders(accountName);
             var saved = new List<string>();
             var savedPlatforms = new List<string>();
             var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -4229,10 +4227,14 @@ public sealed class AvatarViewModel : ViewModelBase
                 // A repeat save reads the file already there to tell two avatars with one
                 // name apart; that read stays off the UI thread.
                 var path = await Task.Run(() => AvatarBundleExport.PathFor(
-                    target, avatar.Id, avatar.DisplayName, avatar.AuthorName, platform)).ConfigureAwait(true);
+                    target, avatar.Id, avatar.DisplayName, avatar.AuthorName, platform, accountName))
+                    .ConfigureAwait(true);
                 BundleSaveStatus =
                     $"Saving {avatar.DisplayName} ({VrcFileUpload.PlatformLabel(platform)}) into {folderName}…";
                 bytes += await _api.DownloadAvatarBundleAsync(package.AssetUrl!, path).ConfigureAwait(true);
+                // The record goes beside the bundle, indented, so a reader can tell what the
+                // file is without the app: "json\<account>\Neko (PC) - Author.json".
+                UploadedAvatarStore.WriteRecord(path, avatar, platform);
                 saved.Add(Path.GetFileName(path));
                 savedPlatforms.Add(VrcFileUpload.PlatformLabel(platform));
             }
@@ -4286,7 +4288,7 @@ public sealed class AvatarViewModel : ViewModelBase
     {
         try
         {
-            var folder = AvatarBundleExport.FolderFor(target);
+            var folder = AvatarBundleExport.FolderFor(target, _api.CurrentUser?.DisplayName);
             Directory.CreateDirectory(folder);
             Process.Start(new ProcessStartInfo(folder) { UseShellExecute = true });
         }

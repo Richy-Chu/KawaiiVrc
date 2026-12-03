@@ -189,27 +189,84 @@ public sealed class AvatarBundleRestoreTests
     public void AFavouriteCardSavesIntoItsOwnFolderWithTheBackupNaming()
     {
         var path = AvatarBundleExport.PathFor(
-            AvatarBundleTarget.Favorites, "avtr_1234", "Neko: Maid?", "Kawaii", VrcFileUpload.PcPlatform);
+            AvatarBundleTarget.Favorites, "avtr_1234", "Neko: Maid?", "Kawaii", VrcFileUpload.PcPlatform,
+            "Richy");
 
         Assert.Equal("Neko Maid (PC) - Kawaii.vrca", Path.GetFileName(path));
-        Assert.Equal(AvatarBundleExport.FolderFor(AvatarBundleTarget.Favorites), Path.GetDirectoryName(path));
-        Assert.EndsWith(AvatarBundleExport.FavoritesFolderName, AvatarBundleExport.FolderFor(AvatarBundleTarget.Favorites));
+        Assert.Equal(
+            AvatarBundleExport.FolderFor(AvatarBundleTarget.Favorites, "Richy"),
+            Path.GetDirectoryName(path));
+
+        // "uploaded avatar\vrca\<account>", so a second account keeps its own copies.
+        Assert.Contains(
+            Path.DirectorySeparatorChar + UploadedAvatarStore.BundleFolderName + Path.DirectorySeparatorChar,
+            Path.GetDirectoryName(path));
+        Assert.EndsWith("Richy", Path.GetDirectoryName(path));
+        Assert.Contains(UploadedAvatarStore.RootFolderName, Path.GetDirectoryName(path));
+    }
+
+    [Fact]
+    public void ASavedBundleKeepsItsRecordInTheJsonFolderUnderTheSameAccount()
+    {
+        var path = AvatarBundleExport.PathFor(
+            AvatarBundleTarget.Favorites, "avtr_json", "Neko", "Kawaii", VrcFileUpload.PcPlatform, "Richy");
+        UploadedAvatarStore.WriteRecord(
+            path,
+            new Avatar
+            {
+                Id = "avtr_json",
+                Name = "Neko",
+                AuthorName = "Kawaii",
+                ReleaseStatus = "private"
+            },
+            VrcFileUpload.PcPlatform);
+
+        try
+        {
+            var record = UploadedAvatarStore.RecordPathFor(path);
+            Assert.Equal(
+                Path.Combine(UploadedAvatarStore.RecordFolder("Richy"), "Neko (PC) - Kawaii.json"),
+                record);
+            Assert.Contains(
+                Path.DirectorySeparatorChar + UploadedAvatarStore.RecordFolderName + Path.DirectorySeparatorChar,
+                Path.GetDirectoryName(record));
+
+            // Written indented, so it reads as a record rather than one long line.
+            var text = File.ReadAllText(record);
+            Assert.Contains("\n  \"id\": \"avtr_json\"", text, StringComparison.Ordinal);
+            Assert.Contains("\"file\": \"Neko (PC) - Kawaii.vrca\"", text, StringComparison.Ordinal);
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(UploadedAvatarStore.RecordFolder("Richy"), true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A scratch folder that cannot be removed is not a test failure.
+            }
+        }
     }
 
     [Fact]
     public void ASearchCardSavesIntoTheSearchFolderAndAQuestFileSaysQuest()
     {
         var path = AvatarBundleExport.PathFor(
-            AvatarBundleTarget.AvatarSearch, "avtr_1234", "Neko", "Kawaii", VrcFileUpload.AndroidPlatform);
+            AvatarBundleTarget.AvatarSearch, "avtr_1234", "Neko", "Kawaii", VrcFileUpload.AndroidPlatform,
+            "Richy");
 
         Assert.Equal("Neko (Quest) - Kawaii.vrca", Path.GetFileName(path));
-        Assert.EndsWith(AvatarBundleExport.SearchFolderName, Path.GetDirectoryName(path));
+        Assert.Contains(
+            Path.DirectorySeparatorChar + UploadedAvatarStore.BundleFolderName + Path.DirectorySeparatorChar,
+            Path.GetDirectoryName(path));
+        Assert.EndsWith("Richy", Path.GetDirectoryName(path));
     }
 
     [Fact]
     public void AChosenBundleFindsTheOtherPlatformSavedBesideIt()
     {
-        var folder = AvatarBundleExport.FolderFor(AvatarBundleTarget.AvatarSearch);
+        var folder = AvatarBundleExport.FolderFor(AvatarBundleTarget.AvatarSearch, "Richy");
         Directory.CreateDirectory(folder);
         var pc = Path.Combine(folder, "Pair (PC) - Kawaii.vrca");
         var quest = Path.Combine(folder, "Pair (Quest) - Kawaii.vrca");
@@ -224,14 +281,16 @@ public sealed class AvatarBundleRestoreTests
     [Fact]
     public void TwoAvatarsWithTheSameNameDoNotOverwriteEachOthersSavedBundle()
     {
-        var folder = AvatarBundleExport.FolderFor(AvatarBundleTarget.Favorites);
+        var folder = AvatarBundleExport.FolderFor(AvatarBundleTarget.Favorites, "Richy");
         Directory.CreateDirectory(folder);
         var first = AvatarBundleExport.PathFor(
-            AvatarBundleTarget.Favorites, "avtr_11111111", "CollideMe", "Kawaii", VrcFileUpload.PcPlatform);
+            AvatarBundleTarget.Favorites, "avtr_11111111", "CollideMe", "Kawaii", VrcFileUpload.PcPlatform,
+            "Richy");
         File.WriteAllText(first, "not a bundle");
 
         var second = AvatarBundleExport.PathFor(
-            AvatarBundleTarget.Favorites, "avtr_22222222", "CollideMe", "Kawaii", VrcFileUpload.PcPlatform);
+            AvatarBundleTarget.Favorites, "avtr_22222222", "CollideMe", "Kawaii", VrcFileUpload.PcPlatform,
+            "Richy");
 
         Assert.Equal("CollideMe (PC) - Kawaii.vrca", Path.GetFileName(first));
         Assert.Equal("CollideMe (PC) - Kawaii - 22222222.vrca", Path.GetFileName(second));
