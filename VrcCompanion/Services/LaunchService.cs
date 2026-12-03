@@ -356,6 +356,21 @@ public static class LaunchService
            (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
 
     /// <summary>
+    /// Opens a folder itself rather than a file's containing folder, which is what the
+    /// cache viewer's own folder button needs.
+    /// </summary>
+    public static bool OpenDirectory(string? folder)
+    {
+        if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
+        {
+            return false;
+        }
+
+        FolderLauncher($"\"{folder}\"");
+        return true;
+    }
+
+    /// <summary>
     /// Opens Explorer with the downloaded file selected. If the file was moved or
     /// deleted, opens its containing folder instead.
     /// </summary>

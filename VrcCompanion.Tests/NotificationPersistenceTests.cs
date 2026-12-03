@@ -1148,7 +1148,32 @@ public class NotificationPersistenceTests : IDisposable
 
     private sealed class CaptureHandler : HttpMessageHandler
     {
-        public List<CapturedRequest> Requests { get; } = new();
+        private readonly List<CapturedRequest> _requests = new();
+        private readonly object _requestsGate = new();
+
+        /// <summary>
+        /// A copy taken under the handler's own lock. A request can still be recorded while a
+        /// test is asserting (the shell fires one from a pool thread), and enumerating the live
+        /// list threw "Collection was modified" under a full-suite load.
+        /// </summary>
+        public List<CapturedRequest> Requests
+        {
+            get
+            {
+                lock (_requestsGate)
+                {
+                    return new List<CapturedRequest>(_requests);
+                }
+            }
+        }
+
+        private void RecordRequest(CapturedRequest request)
+        {
+            lock (_requestsGate)
+            {
+                _requests.Add(request);
+            }
+        }
         public string MessageListJson { get; set; } = "[]";
         public string RequestMessageListJson { get; set; } = "[]";
         public string ResponseMessageListJson { get; set; } = "[]";
@@ -1166,7 +1191,7 @@ public class NotificationPersistenceTests : IDisposable
                 : await request.Content.ReadAsStringAsync(cancellationToken);
             using var document = JsonDocument.Parse(body.Length == 0 ? "{}" : body);
             var root = document.RootElement;
-            Requests.Add(new CapturedRequest
+            RecordRequest(new CapturedRequest
             {
                 Path = $"{request.Method.Method} {request.RequestUri?.AbsolutePath.TrimStart('/')}",
                 Message = String(root, "message"),

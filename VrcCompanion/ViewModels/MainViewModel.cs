@@ -212,6 +212,12 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
 
     public CreatorResourcesViewModel CreatorResourcesViewModel { get; }
 
+    /// <summary>
+    /// The cache viewer's page: what VRChat's own bundle cache holds, copied into this app's
+    /// "cache view" folder so the bundles can be looked at and taken to a restore.
+    /// </summary>
+    public CacheViewerViewModel CacheViewerViewModel { get; }
+
     public BraveBrowserViewModel BraveBrowserViewModel { get; }
 
     public DiscordBrowserViewModel DiscordBrowserViewModel { get; }
@@ -410,6 +416,7 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
             new("avatars", "Uploaded Avatars", "\uE7FD"),
             new("favorites", "Favourites", "\uE735"),
             new("avatarsearch", "Avatar Search", "\uE721"),
+            new("cacheview", "Cache Viewer", "\uE8B7"),
             new("groups", "Groups", "\uE70E"),
             new("resources", "Creator Resources", "\uE719"),
             new("brave", "Brave Browser", "\uE774"),
@@ -449,6 +456,13 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
         InitializeDesktopFeatures();
         ChatboxViewModel = chatboxViewModel ?? new ChatboxViewModel();
         CreatorResourcesViewModel = new CreatorResourcesViewModel();
+        // The cache viewer only reads this computer's files; VRChat's records supply the
+        // names and pictures for the avatar ids the cached bundles name.
+        CacheViewerViewModel = new CacheViewerViewModel
+        {
+            AvatarLookup = id => _api.GetAvatarAsync(id),
+            WorldLookup = id => _api.GetWorldAsync(id)
+        };
         BraveBrowserViewModel = new BraveBrowserViewModel();
         DiscordBrowserViewModel = new DiscordBrowserViewModel();
         ChatboxViewModel.DiscordVoiceStateProvider = DiscordBrowserViewModel.ReadVoiceStateAsync;
@@ -1034,6 +1048,12 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
                 _ = ContextViewModel?.EnsureLoadedAsync();
             }
 
+            // The exported folder is local, so the page fills in before a session is restored.
+            if (value.Key == "cacheview")
+            {
+                _ = CacheViewerViewModel.EnsureLoadedAsync();
+            }
+
             if (!IsLoggedIn)
             {
                 return;
@@ -1127,6 +1147,9 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
             case "favorites":
                 AvatarViewModel?.ReleaseFavoritesData();
                 break;
+            case "cacheview":
+                CacheViewerViewModel.ReleaseData();
+                break;
         }
 
         return true;
@@ -1143,6 +1166,7 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
         "avatars" => "Your uploaded VRChat avatars, with the same sort options as the game.",
         "favorites" => "The avatars you have favourited in VRChat, slot by slot.",
         "avatarsearch" => "Search every avatar VRChat knows about and wear or save it.",
+        "cacheview" => "What VRChat's bundle cache holds, copied out as .vrca and .vrcw files.",
         "groups" => "Manage your VRChat groups, roles, and members.",
         "resources" => "Open external creator marketplaces and official VRChat tools.",
         "brave" => "Search the web and open Spotify, YouTube, or any site in the app.",

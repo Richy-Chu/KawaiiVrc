@@ -1,0 +1,229 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using VrcCompanion.Models;
+using VrcCompanion.Services;
+
+namespace VrcCompanion.ViewModels;
+
+/// <summary>
+/// The cache viewer: what VRChat's bundle cache holds, copied into this app's own
+/// "cache view" folder so it can be looked at and taken to a restore.
+///
+/// It is a paged grid on purpose: one page is nine cards, Previous and Next move a whole page,
+/// and the pager puts the page back at its top so Next never opens half way down.
+/// </summary>
+public sealed class CacheViewerViewModel : ViewModelBase
+{
+    public const int PageSize = 9;
+
+    private readonly List<CacheViewItem> _all = new();
+    private bool _loaded;
+    private bool _isBusy;
+    private int _skippedInCache;
+    private string _statusText = "Press \u201CScan the cache\u201D to read VRChat's bundle cache.";
+    private string _summaryText = "Nothing has been copied out yet.";
+
+    public CacheViewerViewModel()
+    {
+        Page = new PagedList<CacheViewItem>(PageSize);
+        ScanCommand = new AsyncRelayCommand(ScanAsync, () => !IsBusy);
+        ReloadCommand = new AsyncRelayCommand(() => LoadAsync(force: true), () => !IsBusy);
+        OpenFolderCommand = new RelayCommand(OpenFolder);
+        OpenFileCommand = new RelayCommand<CacheViewItem>(
+            item => Open(item.FilePath),
+            item => item is not null && item.FileExists);
+        OpenJsonCommand = new RelayCommand<CacheViewItem>(
+            item => Open(item.JsonPath),
+            item => item is not null && File.Exists(item.JsonPath));
+    }
+
+    /// <summary>The rows of the page on screen; the grid binds to this.</summary>
+    public PagedList<CacheViewItem> Page { get; }
+
+    /// <summary>
+    /// The builds the last scan refused, with their picture, so the cache can be seen without
+    /// anything of it being written. A scan fills it; nothing else does, and nothing is stored.
+    /// </summary>
+    public ObservableCollection<CacheSkippedItem> Skipped { get; } = new();
+
+    public bool HasSkipped => Skipped.Count > 0;
+
+    /// <summary>How much of the cache this list is a window on, said in one line.</summary>
+    public string SkippedHeader => Skipped.Count == 0
+        ? string.Empty
+        : $"Skipped, not copied: {Skipped.Count} of {_skippedInCache} impostor build(s) in the cache. " +
+          "These are the stand-ins VRChat draws for distant players, so nothing of theirs was written to the folder.";
+
+    public AsyncRelayCommand ScanCommand { get; }
+
+    public AsyncRelayCommand ReloadCommand { get; }
+
+    public RelayCommand OpenFolderCommand { get; }
+
+    public RelayCommand<CacheViewItem> OpenFileCommand { get; }
+
+    public RelayCommand<CacheViewItem> OpenJsonCommand { get; }
+
+    /// <summary>Reads one avatar's record; set by the shell to the VRChat client.</summary>
+    public Func<string, Task<Avatar?>>? AvatarLookup { get; set; }
+
+    /// <summary>Reads one world's record; set by the shell to the VRChat client.</summary>
+    public Func<string, Task<VrcWorld?>>? WorldLookup { get; set; }
+
+    public string RootPath => CacheViewStore.Root;
+
+    public string StatusText
+    {
+        get => _statusText;
+        private set => SetProperty(ref _statusText, value);
+    }
+
+    public string SummaryText
+    {
+        get => _summaryText;
+        private set => SetProperty(ref _summaryText, value);
+    }
+
+    public bool IsBusy
+    {
+        get => _isBusy;
+        private set
+        {
+            if (SetProperty(ref _isBusy, value))
+            {
+                ScanCommand.RaiseCanExecuteChanged();
+                ReloadCommand.RaiseCanExecuteChanged();
+            }
+        }
+    }
+
+    public int Count => _all.Count;
+
+    public bool HasEntries => _all.Count > 0;
+
+    /// <summary>The two reasons the page can be short, said plainly rather than left to a blank grid.</summary>
+    public string EncryptionNote =>
+        "Only bundles VRChat cached in the clear can be copied out. A bundle whose blocks carry " +
+        "VRChat's GCM flag is encrypted with a key its servers issue per file, so nobody can open one " +
+        "from the disk alone; those are counted and left untouched. An impostor build - the stand-in " +
+        "the client draws for distant players, not an avatar's uploaded bundle - is never copied " +
+        "either: it is counted and skipped, so this folder only ever holds bundles that can be " +
+        "uploaded.";
+
+    /// <summary>Reads the exported folder once, the first time the section is shown.</summary>
+    public async Task EnsureLoadedAsync()
+    {
+        if (_loaded || IsBusy)
+        {
+            return;
+        }
+
+        await LoadAsync(force: false).ConfigureAwait(true);
+    }
+
+    /// <summary>Reads the cache, copies what it holds out, then shows the folder as it is now.</summary>
+    public async Task ScanAsync()
+    {
+        if (IsBusy)
+        {
+            return;
+        }
+
+        IsBusy = true;
+        StatusText = "Reading the cache's bundle headers\u2026";
+        try
+        {
+            var progress = new Progress<string>(text => StatusText = text);
+            var result = await CacheViewExporter
+                .RunAsync(AvatarLookup, WorldLookup, progress, CancellationToken.None)
+                .ConfigureAwait(true);
+            await LoadAsync(force: true).ConfigureAwait(true);
+            _skippedInCache = result.Skipped.Count;
+            Skipped.Clear();
+            foreach (var build in result.Skipped)
+            {
+                Skipped.Add(new CacheSkippedItem(build));
+            }
+
+            OnPropertyChanged(nameof(HasSkipped));
+            OnPropertyChanged(nameof(SkippedHeader));
+            StatusText = result.Message;
+        }
+        catch (OperationCanceledException)
+        {
+            StatusText = "The scan was stopped.";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            StatusText = $"The cache could not be read: {ex.Message}";
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    private async Task LoadAsync(bool force)
+    {
+        if (_loaded && !force)
+        {
+            return;
+        }
+
+        var entries = await Task.Run(CacheViewStore.Load).ConfigureAwait(true);
+        _all.Clear();
+        foreach (var entry in entries)
+        {
+            // A record an older build wrote for an impostor is not shown even before the next
+            // scan deletes it: this page only ever lists bundles that can be uploaded.
+            if (entry.IsImpostor)
+            {
+                continue;
+            }
+
+            _all.Add(new CacheViewItem(entry));
+        }
+
+        Page.SetSource(_all, resetPage: true);
+        _loaded = true;
+        SummaryText = _all.Count == 0
+            ? $"Nothing has been copied out yet. It goes into {CacheViewStore.Root}."
+            : $"{_all.Count} bundle(s) in {CacheViewStore.Root}.";
+        OnPropertyChanged(nameof(Count));
+        OnPropertyChanged(nameof(HasEntries));
+    }
+
+    /// <summary>Hands the rows back when the section is left, and reads them again on return.</summary>
+    public void ReleaseData()
+    {
+        _all.Clear();
+        Page.Clear();
+        Skipped.Clear();
+        _loaded = false;
+        OnPropertyChanged(nameof(Count));
+        OnPropertyChanged(nameof(HasEntries));
+        OnPropertyChanged(nameof(HasSkipped));
+        OnPropertyChanged(nameof(SkippedHeader));
+    }
+
+    private static void OpenFolder()
+    {
+        CacheViewStore.EnsureFolders();
+        LaunchService.OpenDirectory(CacheViewStore.Root);
+    }
+
+    private static void Open(string path)
+    {
+        if (Directory.Exists(path))
+        {
+            LaunchService.OpenDirectory(path);
+            return;
+        }
+
+        LaunchService.OpenFolder(path);
+    }
+}

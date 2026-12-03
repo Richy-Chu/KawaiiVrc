@@ -8160,6 +8160,10 @@
             <controls:ContextView DataContext="{Binding ContextViewModel}" />
         </DataTemplate>
 
+        <DataTemplate x:Key="CacheViewerTemplate">
+            <controls:CacheViewerView DataContext="{Binding CacheViewerViewModel}" />
+        </DataTemplate>
+
         <DataTemplate x:Key="MediaTemplate">
             <Grid Margin="24,20,24,16">
                 <Grid.RowDefinitions>

@@ -1336,6 +1336,7 @@ public partial class MainWindow : Window
             "avatars" => "AvatarsTemplate",
             "favorites" => "FavoritesTemplate",
             "avatarsearch" => "AvatarSearchTemplate",
+            "cacheview" => "CacheViewerTemplate",
             "groups" => "GroupsTemplate",
             "resources" => "CreatorResourcesTemplate",
             "brave" => "BraveBrowserTemplate",
