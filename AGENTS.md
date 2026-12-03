@@ -12,7 +12,7 @@ newer SDK may be the local default: to check SDK 8 compatibility, write a `globa
 
 ## Where the app stands
 
-`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.222**,
+`VrcCompanion/VrcCompanion.csproj` holds the only version. The latest shipped release is **1.0.223**,
 and every release from 1.0.78 on has been performance work: on a weak machine the
 window froze for five to six seconds at a time, and two log readers ran synchronously on the UI
 thread. The changes below are load-bearing and several have no test under them, so read this before
@@ -128,6 +128,15 @@ file inline and never freed it.
 
 - **Each notification filter can be marked read or cleared on its own.** The header keeps `MarkAllReadCommand`/`ClearAllNotificationsCommand` for the whole list; the filter row adds `MarkFilteredNotificationsReadCommand` and `ClearFilteredNotificationsCommand`, which work from `_notificationsView` - the selected filter tab plus the search box - so they touch exactly the rows on screen. Clearing still adds the ids to `_clearedNotificationIds` and persists; marking read still goes through VRChat one row at a time.
 - **The filter row shows its own counts.** `HasVisibleNotifications`/`HasUnreadVisibleNotifications` are raised from `UpdateNotificationFilterState`, and both buttons hide when the filter has nothing (or nothing unread) to act on.
+
+### What 1.0.223 changed
+
+- **The Cache view page scrolls as a whole.** In a window shorter than the title, the "why a scan
+  can come back short" note and the skipped and encrypted strips, the last encrypted card's own
+  buttons were cut off the bottom of the page with nothing below them to scroll, so **Show in
+  Explorer** and **Open with the key** could not be reached at all. `Controls/CacheViewerView.xaml`
+  wraps the page in a vertical `ScrollViewer` and its card row sizes to the cards instead of taking
+  the leftover height, so every card is reachable however short the window is.
 
 ### What 1.0.222 changed
 

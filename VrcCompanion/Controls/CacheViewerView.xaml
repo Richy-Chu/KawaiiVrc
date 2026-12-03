@@ -278,13 +278,18 @@
         </DataTemplate>
     </UserControl.Resources>
 
+    <!-- The page scrolls as a whole. A window shorter than the title, the notes and the
+         encrypted strip used to cut the last card's buttons off the bottom with nothing to
+         scroll, so Show in Explorer could not be reached at all. -->
+    <ScrollViewer VerticalScrollBarVisibility="Auto"
+                  HorizontalScrollBarVisibility="Disabled">
     <Grid Margin="28,22,28,18">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
@@ -479,4 +484,5 @@
                    TextWrapping="Wrap"
                    Margin="0,6,0,0" />
     </Grid>
+    </ScrollViewer>
 </UserControl>
